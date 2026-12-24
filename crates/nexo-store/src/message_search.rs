@@ -1,8 +1,7 @@
 use crate::{Store, StoreError};
 use nexo_proto::entities::{ContentBlock, MessageContent};
 use nexo_proto::message_search::{MessageSearchHit, SearchMessage};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use std::path::Path;
+use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::TryLockError;
 use std::time::{Duration, Instant};
 
@@ -94,10 +93,12 @@ impl Store {
             }
             Err(TryLockError::Poisoned(_)) => return Err(StoreError::Closed),
         };
-        let mut connection = read_connection(self.path())?;
+        let mut connection = self.read_pool.get()?;
         let deadline = Instant::now() + Duration::from_secs(2);
         connection.progress_handler(5_000, Some(move || Instant::now() >= deadline))?;
-        search(&connection, query)
+        let result = search(&connection, query);
+        let _ = connection.progress_handler(0, None::<fn() -> bool>);
+        result
     }
 
     pub fn search_message(
@@ -105,7 +106,7 @@ impl Store {
         thread_id: &str,
         message_id: &str,
     ) -> Result<Option<SearchMessage>, StoreError> {
-        let connection = read_connection(self.path())?;
+        let connection = self.read_pool.get()?;
         let result = connection.query_row(
             "SELECT message.role, message.at_ms, message.content_json
              FROM messages AS message JOIN threads AS thread ON thread.id = message.thread_id
@@ -127,22 +128,15 @@ impl Store {
     }
 }
 
-fn read_connection(path: &Path) -> Result<Connection, StoreError> {
-    Ok(Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?)
-}
-
 fn search(connection: &Connection, query: &str) -> Result<Vec<MessageSearchHit>, StoreError> {
     let phrase = format!("\"{}\"", query.replace('"', "\"\""));
-    let mut statement = connection.prepare(
-        "SELECT message.thread_id, message.id, thread.title, project.label, message.at_ms,
+    let mut statement = connection.prepare_cached(
+        "SELECT message.thread_id, message.id, thread.title, COALESCE(project.label, thread.project_id), message.at_ms,
                 substr(snippet(message_search, 0, '', '', '…', 48), 1, 300)
          FROM message_search
          JOIN messages AS message ON message.rowid = message_search.rowid
          JOIN threads AS thread ON thread.id = message.thread_id
-         JOIN projects AS project ON project.id = thread.project_id
+         LEFT JOIN projects AS project ON project.id = thread.project_id
          WHERE message_search MATCH ?1 AND thread.deleted_at_ms IS NULL
          ORDER BY message_search.rowid DESC
          LIMIT 32",

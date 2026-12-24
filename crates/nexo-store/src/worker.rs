@@ -9,10 +9,101 @@
 //! outside the closure, so a slow client can never hold up a write.
 
 use crate::error::StoreError;
-use rusqlite::Connection;
-use std::path::Path;
+use rusqlite::{Connection, OpenFlags};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
+
+const MAX_READ_POOL: usize = 4;
+
+/// A small pool of read-only WAL connections so concurrent reads (e.g., FTS5
+/// message search) never starve the writer thread or pay open/pragma overhead
+/// on every call.
+pub struct ReadPool {
+    path: PathBuf,
+    idle: Mutex<Vec<Connection>>,
+}
+
+impl ReadPool {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            idle: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn get(&self) -> Result<PooledRead<'_>, StoreError> {
+        let connection = self
+            .idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pop();
+        let connection = match connection {
+            Some(connection) => connection,
+            None => open_read_only(&self.path)?,
+        };
+        Ok(PooledRead {
+            pool: self,
+            connection: Some(connection),
+        })
+    }
+
+    /// Drops every idle cached read connection (e.g., before offline VACUUM /
+    /// TRUNCATE checkpointing).
+    pub fn clear(&self) {
+        self.idle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+}
+
+pub struct PooledRead<'a> {
+    pool: &'a ReadPool,
+    connection: Option<Connection>,
+}
+
+impl std::ops::Deref for PooledRead<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.connection.as_ref().expect("connection present")
+    }
+}
+
+impl std::ops::DerefMut for PooledRead<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.connection.as_mut().expect("connection present")
+    }
+}
+
+impl Drop for PooledRead<'_> {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            let mut idle = self
+                .pool
+                .idle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if idle.len() < MAX_READ_POOL {
+                idle.push(connection);
+            }
+        }
+    }
+}
+
+fn open_read_only(path: &Path) -> Result<Connection, StoreError> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    for pragma in [
+        "PRAGMA busy_timeout=5000",
+        "PRAGMA cache_size=-16000",
+        "PRAGMA temp_store=MEMORY",
+    ] {
+        connection.execute_batch(pragma)?;
+    }
+    Ok(connection)
+}
 
 type Job = Box<dyn FnOnce(&Connection) + Send + 'static>;
 
@@ -38,6 +129,8 @@ impl DbWorker {
             "PRAGMA synchronous=NORMAL",
             "PRAGMA busy_timeout=5000",
             "PRAGMA foreign_keys=ON",
+            "PRAGMA cache_size=-32000",
+            "PRAGMA temp_store=MEMORY",
         ] {
             connection
                 .execute_batch(pragma)

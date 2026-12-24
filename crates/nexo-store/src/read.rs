@@ -12,8 +12,8 @@
 use crate::error::StoreError;
 use crate::rows;
 use nexo_proto::entities::{
-    AgentKind, Call, Job, Message, Project, Queue, Runtime, ThreadShell, TodoList, Usage,
-    UsageRecord, WorktreeSetup,
+    AgentKind, Call, IdCounters, Job, Message, Project, Queue, Runtime, ThreadShell, TodoList,
+    Usage, UsageRecord, WorktreeSetup,
 };
 use nexo_proto::events::{EventBody, ThreadEvent};
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
@@ -45,14 +45,12 @@ fn read_log_position(connection: &Connection, sql: &str) -> Result<Seq, StoreErr
 /// The oldest surviving row in a scope. Replay uses the prune position instead.
 pub fn oldest_seq(connection: &Connection, thread_id: Option<&str>) -> Result<Seq, StoreError> {
     let oldest: i64 = match thread_id {
-        Some(thread_id) => connection.query_row(
-            "SELECT COALESCE(MIN(seq), 0) FROM events WHERE thread_id = ?1",
-            [thread_id],
-            |row| row.get(0),
-        )?,
-        None => connection.query_row("SELECT COALESCE(MIN(seq), 0) FROM events", [], |row| {
-            row.get(0)
-        })?,
+        Some(thread_id) => connection
+            .prepare_cached("SELECT COALESCE(MIN(seq), 0) FROM events WHERE thread_id = ?1")?
+            .query_row([thread_id], |row| row.get(0))?,
+        None => connection
+            .prepare_cached("SELECT COALESCE(MIN(seq), 0) FROM events")?
+            .query_row([], |row| row.get(0))?,
     };
     to_seq(oldest)
 }
@@ -62,12 +60,12 @@ pub fn oldest_seq(connection: &Connection, thread_id: Option<&str>) -> Result<Se
 /// The order the sidebar pages in: pinned first, then most recently touched.
 /// `COALESCE` puts unpinned rows on the same side of the ordering key as pinned
 /// ones, so a cursor never has to compare against a null.
-const THREAD_ORDER: &str = "COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC";
+const THREAD_ORDER: &str = "COALESCE(t.pinned_at_ms, 0) DESC, t.updated_at_ms DESC, t.id DESC";
 
 /// The rows a listing read returns. A deleted thread is not a thread the sidebar
 /// can act on, and it is left out here rather than in each caller so no read can
 /// forget it — the row itself stays, because the event log points at it.
-const THREADS_LIVE: &str = "deleted_at_ms IS NULL";
+const THREADS_LIVE: &str = "t.deleted_at_ms IS NULL";
 
 pub fn thread_page(
     connection: &Connection,
@@ -84,11 +82,14 @@ pub fn thread_page_in_project(
     let limit = bounded_limit(request.limit)?;
     let max_bytes = bounded_bytes(request.max_bytes)?;
     let through_seq = newest_seq(connection)?;
-    let total = connection.query_row(
-        &format!("SELECT count(*) FROM threads WHERE {THREADS_LIVE} AND (?1 IS NULL OR project_id = ?1)"),
-        [project],
-        |row| row.get::<_, i64>(0),
-    )?;
+    let total = match project {
+        Some(project_id) => connection
+            .prepare_cached("SELECT count(*) FROM threads WHERE deleted_at_ms IS NULL AND project_id = ?1")?
+            .query_row([project_id], |row| row.get::<_, i64>(0))?,
+        None => connection
+            .prepare_cached("SELECT count(*) FROM threads WHERE deleted_at_ms IS NULL")?
+            .query_row([], |row| row.get::<_, i64>(0))?,
+    };
 
     let cursor = request
         .cursor
@@ -96,35 +97,54 @@ pub fn thread_page_in_project(
         .map(SortCursor::parse)
         .transpose()?;
 
-    let sql = match cursor {
-        Some(_) => format!(
-            "SELECT {}, rowid FROM threads \
-             WHERE {THREADS_LIVE} AND (COALESCE(pinned_at_ms, 0), updated_at_ms, id) < (?1, ?2, ?3) AND (?4 IS NULL OR project_id = ?4) \
-             ORDER BY {THREAD_ORDER}",
-            rows::THREAD_COLUMNS
-        ),
-        None => format!(
-            "SELECT {}, rowid FROM threads WHERE {THREADS_LIVE} AND (?1 IS NULL OR project_id = ?1) ORDER BY {THREAD_ORDER}",
-            rows::THREAD_COLUMNS
-        ),
-    };
-
     let mut items: Vec<ThreadShell> = Vec::new();
     let mut used_bytes = 0usize;
     let mut truncated = false;
 
-    let mut statement = connection.prepare(&sql)?;
-    let mut rows = match &cursor {
-        Some(cursor) => statement.query(params![
+    let mut statement = match (project, &cursor) {
+        (Some(_), Some(_)) => connection.prepare_cached(&format!(
+            "SELECT {} FROM threads t LEFT JOIN runs r ON r.id = t.run_id \
+             WHERE {THREADS_LIVE} AND t.project_id = ?4 \
+               AND (COALESCE(t.pinned_at_ms, 0), t.updated_at_ms, t.id) < (?1, ?2, ?3) \
+             ORDER BY {THREAD_ORDER}",
+            rows::THREAD_JOIN_COLUMNS
+        ))?,
+        (Some(_), None) => connection.prepare_cached(&format!(
+            "SELECT {} FROM threads t LEFT JOIN runs r ON r.id = t.run_id \
+             WHERE {THREADS_LIVE} AND t.project_id = ?1 \
+             ORDER BY {THREAD_ORDER}",
+            rows::THREAD_JOIN_COLUMNS
+        ))?,
+        (None, Some(_)) => connection.prepare_cached(&format!(
+            "SELECT {} FROM threads t LEFT JOIN runs r ON r.id = t.run_id \
+             WHERE {THREADS_LIVE} \
+               AND (COALESCE(t.pinned_at_ms, 0), t.updated_at_ms, t.id) < (?1, ?2, ?3) \
+             ORDER BY {THREAD_ORDER}",
+            rows::THREAD_JOIN_COLUMNS
+        ))?,
+        (None, None) => connection.prepare_cached(&format!(
+            "SELECT {} FROM threads t LEFT JOIN runs r ON r.id = t.run_id \
+             WHERE {THREADS_LIVE} ORDER BY {THREAD_ORDER}",
+            rows::THREAD_JOIN_COLUMNS
+        ))?,
+    };
+    let mut rows = match (project, &cursor) {
+        (Some(project_id), Some(cursor)) => statement.query(params![
             cursor.sort_key,
             cursor.updated_at_ms,
             cursor.id,
-            project
+            project_id
         ])?,
-        None => statement.query([project])?,
+        (Some(project_id), None) => statement.query([project_id])?,
+        (None, Some(cursor)) => statement.query(params![
+            cursor.sort_key,
+            cursor.updated_at_ms,
+            cursor.id
+        ])?,
+        (None, None) => statement.query([])?,
     };
     while let Some(row) = rows.next()? {
-        let thread = rows::read_thread(row, connection)?;
+        let thread = rows::read_thread_joined(row)?;
         let size = serialized_size(&thread)?;
         if !items.is_empty() && (items.len() >= limit || used_bytes + size > max_bytes) {
             truncated = true;
@@ -157,16 +177,64 @@ pub fn thread_page_in_project(
 /// nothing will ever speak about it again, and a projection holding it would be a
 /// row the sidebar cannot reach but the sweeps can.
 pub fn all_threads(connection: &Connection) -> Result<Vec<ThreadShell>, StoreError> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT {} FROM threads WHERE {THREADS_LIVE} ORDER BY {THREAD_ORDER}",
-        rows::THREAD_COLUMNS
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {} FROM threads t LEFT JOIN runs r ON r.id = t.run_id \
+         WHERE {THREADS_LIVE} ORDER BY {THREAD_ORDER}",
+        rows::THREAD_JOIN_COLUMNS
     ))?;
     let mut rows = statement.query([])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        out.push(rows::read_thread(row, connection)?);
+        out.push(rows::read_thread_joined(row)?);
     }
     Ok(out)
+}
+
+/// Every live thread with its projector counters and latest usage, in one query
+/// for startup hydration.
+pub fn hydrate_threads(
+    connection: &Connection,
+) -> Result<Vec<(ThreadShell, IdCounters, Option<Usage>)>, StoreError> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {} FROM threads t \
+         LEFT JOIN runs r ON r.id = t.run_id \
+         LEFT JOIN usages u ON u.thread_id = t.id \
+         WHERE {THREADS_LIVE} ORDER BY {THREAD_ORDER}",
+        rows::THREAD_HYDRATE_COLUMNS
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let thread = rows::read_thread_joined(row)?;
+        let next_message: i64 = row.get(rows::THREAD_HYDRATE_COUNTERS_OFFSET)?;
+        let next_run: i64 = row.get(rows::THREAD_HYDRATE_COUNTERS_OFFSET + 1)?;
+        let counters = IdCounters {
+            next_message: next_message.max(0) as u64,
+            next_run: next_run.max(0) as u64,
+        };
+        let usage = row
+            .get::<_, Option<String>>(rows::THREAD_HYDRATE_USAGE_OFFSET)?
+            .map(|_| rows::read_usage_at(row, rows::THREAD_HYDRATE_USAGE_OFFSET))
+            .transpose()?;
+        out.push((thread, counters, usage));
+    }
+    Ok(out)
+}
+
+/// Returns another live thread id that uses `worktree_path`, if any.
+pub fn other_thread_on_worktree(
+    connection: &Connection,
+    exclude_thread_id: &str,
+    worktree_path: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(connection
+        .prepare_cached(
+            "SELECT id FROM threads \
+             WHERE id != ?1 AND deleted_at_ms IS NULL AND worktree_path = ?2 \
+             LIMIT 1",
+        )?
+        .query_row(params![exclude_thread_id, worktree_path], |row| row.get(0))
+        .optional()?)
 }
 
 /// Every live thread a project has, newest first. A deleted thread is not among
@@ -175,14 +243,15 @@ pub fn all_threads_in_project(
     connection: &Connection,
     project_id: &str,
 ) -> Result<Vec<ThreadShell>, StoreError> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT {} FROM threads WHERE {THREADS_LIVE} AND project_id = ?1 ORDER BY {THREAD_ORDER}",
-        rows::THREAD_COLUMNS
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {} FROM threads t LEFT JOIN runs r ON r.id = t.run_id \
+         WHERE {THREADS_LIVE} AND t.project_id = ?1 ORDER BY {THREAD_ORDER}",
+        rows::THREAD_JOIN_COLUMNS
     ))?;
     let mut rows = statement.query([project_id])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        out.push(rows::read_thread(row, connection)?);
+        out.push(rows::read_thread_joined(row)?);
     }
     Ok(out)
 }
@@ -216,11 +285,11 @@ pub fn transcript_page(
     let mut last_rowid = before_rowid;
 
     {
-        let mut calls_statement = connection.prepare(&format!(
+        let mut calls_statement = connection.prepare_cached(&format!(
             "SELECT {} FROM calls WHERE message_id = ?1 ORDER BY rowid",
             rows::CALL_COLUMNS
         ))?;
-        let mut statement = connection.prepare(&format!(
+        let mut statement = connection.prepare_cached(&format!(
             "SELECT {}, rowid FROM messages WHERE thread_id = ?1 AND rowid < ?2 ORDER BY rowid DESC",
             rows::MESSAGE_COLUMNS
         ))?;
@@ -253,11 +322,9 @@ pub fn transcript_page(
     calls_of.reverse();
     let calls: Vec<Call> = calls_of.into_iter().flatten().collect();
 
-    let total = connection.query_row(
-        "SELECT count(*) FROM messages WHERE thread_id = ?1",
-        [thread_id],
-        |row| row.get::<_, i64>(0),
-    )?;
+    let total = connection
+        .prepare_cached("SELECT count(*) FROM messages WHERE thread_id = ?1")?
+        .query_row([thread_id], |row| row.get::<_, i64>(0))?;
 
     let run_ids: BTreeSet<_> = messages.iter().filter_map(|message| message.run_id.as_deref()).collect();
     let mut runs = Vec::new();
@@ -333,7 +400,7 @@ pub fn events_after(
     let mut truncated = false;
 
     {
-        let mut statement = connection.prepare(sql)?;
+        let mut statement = connection.prepare_cached(sql)?;
         let mut rows = match scope {
             Scope::Thread { thread_id } => {
                 statement.query(params![thread_id, seq_to_i64(after)])?
@@ -393,38 +460,26 @@ pub fn delta(
     let mut used_bytes = 0usize;
     let mut truncated = false;
 
-    let touched: Vec<(String, String)> = {
-        let mut statement = connection.prepare(
-            "SELECT DISTINCT e.entity_kind, e.entity_id FROM event_entities e \
-             JOIN events v ON v.seq = e.seq \
-             WHERE v.seq > ?1 AND v.seq <= ?2 AND v.thread_id = ?3 \
+    let mut statement = connection.prepare_cached(
+        "SELECT v.payload_json \
+         FROM events v \
+         JOIN ( \
+             SELECT e.entity_kind, e.entity_id, MAX(e.seq) AS max_seq \
+             FROM event_entities e \
+             JOIN events ev ON ev.seq = e.seq \
+             WHERE ev.seq > ?1 AND ev.seq <= ?2 AND ev.thread_id = ?3 \
                AND e.entity_kind <> 'queue' \
-             ORDER BY e.entity_kind, e.entity_id",
-        )?;
-        let mut rows =
-            statement.query(params![seq_to_i64(from), seq_to_i64(through), thread_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push((row.get::<_, String>(0)?, row.get::<_, String>(1)?));
-        }
-        out
-    };
-
-    for (kind, id) in touched {
+             GROUP BY e.entity_kind, e.entity_id \
+         ) latest ON latest.max_seq = v.seq \
+         ORDER BY latest.entity_kind, latest.entity_id",
+    )?;
+    let mut rows = statement.query(params![seq_to_i64(from), seq_to_i64(through), thread_id])?;
+    while let Some(row) = rows.next()? {
         if upserts.len() + removes.len() >= max_entities {
             truncated = true;
             break;
         }
-        let payload: Option<String> = connection
-            .query_row(
-                "SELECT v.payload_json FROM event_entities e JOIN events v ON v.seq = e.seq \
-                 WHERE e.entity_kind = ?1 AND e.entity_id = ?2 AND v.seq <= ?3 \
-                 ORDER BY v.seq DESC LIMIT 1",
-                params![kind, id, seq_to_i64(through)],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(payload) = payload else { continue };
+        let payload: String = row.get(0)?;
         used_bytes += payload.len();
         match parse_event(&payload)?.body {
             EventBody::MessageRemove { message_id } => removes.push(message_id),
@@ -533,18 +588,26 @@ pub fn read_todos(connection: &Connection, thread_id: &str) -> Result<Option<Tod
 }
 
 /// The runtime row of each thread in one shell page, so its question (a dialog
-/// the agent is blocked on) reaches a subscriber that only asked for rows. One
-/// indexed read per thread: the page is bounded by count and bytes already, and
-/// the query goes through the primary key on `runtimes.thread_id`.
+/// the agent is blocked on) reaches a subscriber that only asked for rows.
+/// Loaded in a single batched query bounded by the page size.
 fn read_runtimes_of(
     connection: &Connection,
     threads: &[ThreadShell],
 ) -> Result<Vec<Runtime>, StoreError> {
+    if threads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; threads.len()].join(",");
+    let mut statement = connection.prepare(&format!(
+        "SELECT {} FROM runtimes WHERE thread_id IN ({placeholders})",
+        rows::RUNTIME_COLUMNS
+    ))?;
+    let mut rows = statement.query(rusqlite::params_from_iter(
+        threads.iter().map(|thread| thread.id.as_str()),
+    ))?;
     let mut runtimes = Vec::new();
-    for thread in threads {
-        if let Some(runtime) = read_runtime(connection, &thread.id)? {
-            runtimes.push(runtime);
-        }
+    while let Some(row) = rows.next()? {
+        runtimes.push(rows::read_runtime(row)?);
     }
     Ok(runtimes)
 }
@@ -570,7 +633,7 @@ pub fn read_queue(connection: &Connection, thread_id: &str) -> Result<Option<Que
 
 /// The background jobs a thread's agent still lists, newest first.
 pub fn read_jobs(connection: &Connection, thread_id: &str) -> Result<Vec<Job>, StoreError> {
-    let mut statement = connection.prepare(&format!(
+    let mut statement = connection.prepare_cached(&format!(
         "SELECT {} FROM jobs WHERE thread_id = ?1 ORDER BY started_at_ms DESC, id",
         rows::JOB_COLUMNS
     ))?;
@@ -604,21 +667,23 @@ pub fn read_usage_records(
     since_ms: Option<i64>,
     until_ms: Option<i64>,
 ) -> Result<Vec<UsageRecord>, StoreError> {
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "SELECT r.at_ms, r.thread_id, t.project_id, COALESCE(p.label, t.project_id), \
                 t.agent, r.model_provider, r.model_id, \
                 r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens \
          FROM usage_records r \
          JOIN threads t ON t.id = r.thread_id \
          LEFT JOIN projects p ON p.id = t.project_id \
-         WHERE (?1 IS NULL OR r.at_ms >= ?1) AND (?2 IS NULL OR r.at_ms <= ?2) \
+         WHERE r.at_ms >= ?1 AND r.at_ms <= ?2 \
          ORDER BY r.at_ms ASC, r.id ASC",
     )?;
     let count = |row: &rusqlite::Row<'_>, index: usize| -> Result<u64, rusqlite::Error> {
         let value: i64 = row.get(index)?;
         Ok(u64::try_from(value).unwrap_or(0))
     };
-    let records = statement.query_map(params![since_ms, until_ms], |row| {
+    let records = statement.query_map(
+        params![since_ms.unwrap_or(i64::MIN), until_ms.unwrap_or(i64::MAX)],
+        |row| {
         Ok(UsageRecord {
             at_ms: row.get(0)?,
             thread_id: row.get(1)?,
@@ -700,9 +765,8 @@ pub fn all_projects(connection: &Connection) -> Result<Vec<Project>, StoreError>
 /// asked.
 pub fn setting(connection: &Connection, key: &str) -> Result<Option<String>, StoreError> {
     Ok(connection
-        .query_row("SELECT value FROM metadata WHERE key = ?1", [key], |row| {
-            row.get::<_, String>(0)
-        })
+        .prepare_cached("SELECT value FROM metadata WHERE key = ?1")?
+        .query_row([key], |row| row.get::<_, String>(0))
         .optional()?)
 }
 
@@ -753,10 +817,24 @@ fn bounded_bytes(max_bytes: Option<u32>) -> Result<usize, StoreError> {
     Ok(requested.min(nexo_proto::MAX_PAGE_BYTES))
 }
 
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn serialized_size<T: serde::Serialize>(value: &T) -> Result<usize, StoreError> {
-    serde_json::to_string(value)
-        .map(|text| text.len())
-        .map_err(|error| StoreError::Corrupt(error.to_string()))
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value)
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    Ok(counter.0)
 }
 
 /// Where a thread page stopped, as the three values its order is made of.
@@ -840,11 +918,12 @@ pub fn thread_by_id(
     rows::one(
         connection,
         &format!(
-            "SELECT {} FROM threads WHERE id = ?1 AND {THREADS_LIVE}",
-            rows::THREAD_COLUMNS
+            "SELECT {} FROM threads t LEFT JOIN runs r ON r.id = t.run_id \
+             WHERE t.id = ?1 AND {THREADS_LIVE}",
+            rows::THREAD_JOIN_COLUMNS
         ),
         [thread_id],
-        |row| rows::read_thread(row, connection),
+        rows::read_thread_joined,
     )
 }
 

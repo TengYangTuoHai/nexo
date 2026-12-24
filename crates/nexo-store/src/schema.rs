@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -255,6 +255,16 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
                 ) WITHOUT ROWID;
                 INSERT INTO usage_baselines(thread_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
                 SELECT thread_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM usages;",
+            )
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // Drop the dead `events_source` index (dedup reads `source_ranges`),
+        // add a partial index for project-filtered live thread paging, and add
+        // a partial index for open command receipts per thread.
+        21 => connection
+            .execute_batch(
+                "DROP INDEX IF EXISTS events_source;
+                 CREATE INDEX IF NOT EXISTS threads_live_project ON threads(project_id, COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC) WHERE deleted_at_ms IS NULL;
+                 CREATE INDEX IF NOT EXISTS receipts_open_thread ON command_receipts(thread_id) WHERE state IN ('received', 'dispatching');",
             )
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
@@ -634,6 +644,71 @@ mod tests {
         assert!(
             plan.contains("threads_live"),
             "the migrated store no longer walks an index for the sidebar page: {plan}"
+        );
+    }
+
+    #[test]
+    fn a_v20_store_migrates_to_v21_indexes_and_drops_events_source() {
+        let connection = memory();
+        for target in 1..=20 {
+            apply(&connection, target).expect("schema step");
+            set_version(&connection, target).expect("stamp the step");
+        }
+        let had_events_source: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'events_source'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check old index");
+        assert_eq!(had_events_source, 1);
+
+        migrate(&connection).expect("v20 to v21");
+        assert_eq!(current_version(&connection).expect("version"), 21);
+
+        let has_events_source: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'events_source'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check dropped index");
+        assert_eq!(has_events_source, 0);
+
+        let has_project_index: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'threads_live_project'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check project index");
+        assert_eq!(has_project_index, 1);
+
+        let has_receipts_index: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'receipts_open_thread'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("check receipts index");
+        assert_eq!(has_receipts_index, 1);
+
+        let mut statement = connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM threads \
+                 WHERE deleted_at_ms IS NULL AND project_id = ?1 \
+                 ORDER BY COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC",
+            )
+            .expect("project plan");
+        let plan = statement
+            .query_map(["p1"], |row| row.get::<_, String>(3))
+            .expect("plan rows")
+            .collect::<Result<Vec<String>, _>>()
+            .expect("collect")
+            .join("\n");
+        assert!(
+            plan.contains("threads_live_project"),
+            "expected threads_live_project in plan: {plan}"
         );
     }
 

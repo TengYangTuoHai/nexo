@@ -43,8 +43,8 @@ pub use write::{Append, Appended, Claim, Source};
 
 use nexo_proto::PROTOCOL_VERSION;
 use nexo_proto::entities::{
-    Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, Usage, UsageRecord,
-    WorktreeSetup,
+    IdCounters, Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, Usage,
+    UsageRecord, WorktreeSetup,
 };
 use nexo_proto::events::ThreadEvent;
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
@@ -53,7 +53,7 @@ use nexo_proto::subscribe::{Scope, Snapshot};
 use std::path::{Path, PathBuf};
 mod message_search;
 use std::sync::{Arc, Mutex};
-use worker::DbWorker;
+use worker::{DbWorker, ReadPool};
 
 /// Who hears about a commit.
 pub type CommitListener = Arc<dyn Fn(&[ThreadEvent]) + Send + Sync>;
@@ -76,6 +76,7 @@ pub struct StoreOptions<'a> {
 /// database and joins the writer thread.
 pub struct Store {
     worker: DbWorker,
+    read_pool: ReadPool,
     state_path: PathBuf,
     /// The daemon's state directory, where a call's images live beside the thread
     /// they belong to (see [`blobs`]).
@@ -113,8 +114,10 @@ impl Store {
             }
             Ok(store_id)
         })?;
+        let read_pool = ReadPool::new(path.clone());
         Ok(Store {
             worker,
+            read_pool,
             state_path: path,
             state_dir,
             store_id,
@@ -251,6 +254,24 @@ impl Store {
     /// projection back in memory.
     pub fn threads(&self) -> Result<Vec<ThreadShell>, StoreError> {
         self.worker.call(read::all_threads)
+    }
+
+    /// Every live thread with its projector counters and latest usage, loaded
+    /// in a single query for daemon startup hydration.
+    pub fn hydrate_threads(&self) -> Result<Vec<(ThreadShell, IdCounters, Option<Usage>)>, StoreError> {
+        self.worker.call(read::hydrate_threads)
+    }
+
+    /// Returns another live thread id that points at `worktree_path`, if any.
+    pub fn other_thread_on_worktree(
+        &self,
+        exclude_thread_id: &str,
+        worktree_path: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let exclude_thread_id = exclude_thread_id.to_owned();
+        let worktree_path = worktree_path.to_owned();
+        self.worker
+            .call(move |conn| read::other_thread_on_worktree(conn, &exclude_thread_id, &worktree_path))
     }
 
     pub fn thread(&self, thread_id: &str) -> Result<Option<ThreadShell>, StoreError> {

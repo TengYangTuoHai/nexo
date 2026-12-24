@@ -168,6 +168,12 @@ fn message_search_indexes_settled_text_and_removes_stale_messages() {
     assert_eq!(hits.len(), 32);
     assert!(hits.iter().all(|hit| hit.snippet.contains("needle near the end")));
     assert_eq!(hits[0].message_id, "long-search-39");
+
+    // Deleting the project row must not hide its thread from message search.
+    store.delete_project(PROJECT).unwrap();
+    let orphan_hits = store.search_messages("needle near the end").unwrap();
+    assert_eq!(orphan_hits.len(), 32);
+    assert!(orphan_hits.iter().all(|hit| hit.project == PROJECT));
 }
 
 fn call(id: &str, message_id: &str) -> Call {
@@ -3183,5 +3189,224 @@ fn one_source_record_may_speak_about_several_entities() {
         store.newest_seq().expect("newest"),
         appended.events[2].seq,
         "the repeat moved nothing"
+    );
+}
+
+#[test]
+fn terminal_receipts_strip_payload_and_match_by_canonical_sha256_fingerprint() {
+    let dir = TempDir::new("receipt-strip-payload");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    let payload = json!({"threadId": THREAD, "text": "hello", "meta": {"b": 2, "a": 1}});
+    let reordered = json!({"meta": {"a": 1, "b": 2}, "text": "hello", "threadId": THREAD});
+    let different = json!({"threadId": THREAD, "text": "changed", "meta": {"a": 1, "b": 2}});
+
+    store
+        .claim_command("cmd-strip-ok", "pi.send", Some(THREAD), &payload, START)
+        .expect("claim");
+    store
+        .finish_command(
+            "cmd-strip-ok",
+            &nexo_proto::envelope::Response::ok("cmd-strip-ok", json!({"ok": true})),
+            START + 1,
+        )
+        .expect("finish");
+
+    let conn = rusqlite::Connection::open(store.path()).expect("open db");
+    let (stored_payload, fingerprint): (Option<String>, String) = conn
+        .query_row(
+            "SELECT payload_json, fingerprint FROM command_receipts WHERE command_id = 'cmd-strip-ok'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read receipt row");
+    assert!(stored_payload.is_none(), "terminal payload_json should be NULL");
+    assert_eq!(fingerprint.len(), 64, "fingerprint should be SHA-256 hex");
+
+    assert!(matches!(
+        store
+            .claim_command("cmd-strip-ok", "pi.send", Some(THREAD), &reordered, START + 2)
+            .expect("replay"),
+        Claim::Seen(Replay::Replay(_))
+    ));
+    assert_eq!(
+        store
+            .claim_command("cmd-strip-ok", "pi.send", Some(THREAD), &different, START + 3)
+            .expect("conflict"),
+        Claim::Seen(Replay::Conflict)
+    );
+
+    store
+        .claim_command("cmd-strip-unknown", "pi.send", Some(THREAD), &payload, START + 4)
+        .expect("claim unknown");
+    store
+        .mark_command_unknown("cmd-strip-unknown", "lost", START + 5)
+        .expect("mark unknown");
+    let unknown_payload: Option<String> = conn
+        .query_row(
+            "SELECT payload_json FROM command_receipts WHERE command_id = 'cmd-strip-unknown'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("read unknown payload");
+    assert!(unknown_payload.is_none(), "unknown payload_json should be NULL");
+    assert_eq!(
+        store
+            .claim_command("cmd-strip-unknown", "pi.send", Some(THREAD), &reordered, START + 6)
+            .expect("replay unknown"),
+        Claim::Seen(Replay::OutcomeUnknown)
+    );
+    assert_eq!(
+        store
+            .claim_command("cmd-strip-unknown", "pi.send", Some(THREAD), &different, START + 7)
+            .expect("conflict unknown"),
+        Claim::Seen(Replay::Conflict)
+    );
+}
+
+#[test]
+fn receipt_pruning_keeps_recent_500_and_in_flight_receipts() {
+    let dir = TempDir::new("receipt-prune");
+    let store = dir.open();
+    let day_ms = 24 * 60 * 60 * 1_000;
+    let old_base = START;
+
+    // 520 old terminal receipts (all older than 7 days relative to prune_now)
+    let conn = rusqlite::Connection::open(store.path()).expect("open db");
+    for i in 0..520_i64 {
+        conn.execute(
+            "INSERT INTO command_receipts(command_id, thread_id, method, state, fingerprint, \
+                 payload_json, response_json, created_at_ms, updated_at_ms) \
+             VALUES(?1, NULL, 'pi.send', 'completed', ?2, NULL, '{}', ?3, ?3)",
+            rusqlite::params![format!("old-{i:04}"), format!("{i:064x}"), old_base + i],
+        )
+        .expect("insert old receipt");
+    }
+    // 1 old in-flight receipt that must never be pruned
+    conn.execute(
+        "INSERT INTO command_receipts(command_id, thread_id, method, state, fingerprint, \
+             payload_json, response_json, created_at_ms, updated_at_ms) \
+         VALUES('inflight-old', NULL, 'pi.send', 'dispatching', 'abc', '{}', NULL, ?1, ?1)",
+        rusqlite::params![old_base],
+    )
+    .expect("insert inflight receipt");
+    drop(conn);
+
+    let prune_now = old_base + 10 * day_ms;
+    assert!(store.prune_replay_page(prune_now).expect("prune"));
+    assert!(!store.prune_replay_page(prune_now).expect("second prune is noop"));
+
+    let conn = rusqlite::Connection::open(store.path()).expect("open db");
+    let terminal_left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM command_receipts WHERE state IN ('completed', 'failed', 'unknown')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count terminal");
+    assert_eq!(terminal_left, 500);
+    let inflight_left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM command_receipts WHERE command_id = 'inflight-old'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count inflight");
+    assert_eq!(inflight_left, 1);
+}
+
+#[test]
+fn hydrate_threads_and_other_thread_on_worktree_return_expected_rows() {
+    let dir = TempDir::new("hydrate-and-worktree");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    let mut second = shell(START + 10);
+    second.id = "t-2".to_owned();
+    second.worktree_path = Some("/wt/shared".to_owned());
+    let run = Run {
+        id: "t-2-r1".to_owned(),
+        thread_id: "t-2".to_owned(),
+        status: RunStatus::Running,
+        requested_at_ms: Some(START + 10),
+        started_at_ms: Some(START + 10),
+        completed_at_ms: None,
+        outcome_unknown: false,
+    };
+    second.run = Some(run.clone());
+    let usage = nexo_proto::entities::Usage {
+        thread_id: "t-2".to_owned(),
+        context_used: Some(120),
+        context_size: Some(2000),
+        input_tokens: Some(100),
+        output_tokens: Some(20),
+        cache_read_tokens: Some(0),
+        cache_write_tokens: Some(0),
+        through_seq: Seq::ZERO,
+    };
+    store
+        .append(
+            Append::new(
+                "t-2",
+                START + 10,
+                vec![
+                    EventBody::RunUpsert { run },
+                    EventBody::ThreadUpsert {
+                        thread: Box::new(second),
+                    },
+                    EventBody::UsageReplace { usage },
+                ],
+            )
+            .with_counters(IdCounters {
+                next_message: 7,
+                next_run: 3,
+            }),
+        )
+        .expect("append second");
+
+    let mut deleted = shell(START + 20);
+    deleted.id = "t-deleted".to_owned();
+    deleted.worktree_path = Some("/wt/shared".to_owned());
+    deleted.deleted_at_ms = Some(START + 21);
+    store
+        .append(Append::new(
+            "t-deleted",
+            START + 20,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(deleted),
+            }],
+        ))
+        .expect("append deleted");
+
+    let hydrated = store.hydrate_threads().expect("hydrate");
+    assert_eq!(hydrated.len(), 2);
+    let (t2, counters, t2_usage) = hydrated
+        .iter()
+        .find(|(t, _, _)| t.id == "t-2")
+        .expect("t-2 hydrated");
+    assert_eq!(t2.run.as_ref().map(|r| r.id.as_str()), Some("t-2-r1"));
+    assert_eq!(counters.next_message, 7);
+    assert_eq!(counters.next_run, 3);
+    assert_eq!(t2_usage.as_ref().and_then(|u| u.context_used), Some(120));
+
+    let (_, _, t1_usage) = hydrated
+        .iter()
+        .find(|(t, _, _)| t.id == THREAD)
+        .expect("t-1 hydrated");
+    assert!(t1_usage.is_none());
+
+    assert_eq!(
+        store
+            .other_thread_on_worktree("t-2", "/wt/shared")
+            .expect("check self only"),
+        None,
+        "deleted threads must not block worktree removal"
+    );
+    assert_eq!(
+        store
+            .other_thread_on_worktree(THREAD, "/wt/shared")
+            .expect("check other"),
+        Some("t-2".to_owned())
     );
 }

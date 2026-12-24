@@ -734,6 +734,39 @@ export type SetupStageStatus = "pending"
   | "warning"
   | "failed";
 
+export type MessageSearchHit = {
+  threadId: string,
+  messageId: string,
+  title: string,
+  project: string,
+  atMs: number | null,
+  snippet: string,
+};
+
+export type SearchMessage = {
+  role: string,
+  body: string,
+  atMs: number | null,
+  truncated: boolean,
+};
+
+export type ProjectScript = {
+  name: string,
+  command: string,
+};
+
+export type ProjectScripts = {
+  revision: number,
+  scripts: Array<ProjectScript>,
+  setup: string | null,
+};
+
+export type ScriptResult = {
+  exitCode: number | null,
+  output: string,
+  truncated: boolean,
+};
+
 export type ErrorCode = "BAD_REQUEST"
   | "UNKNOWN_METHOD"
   | "PROTOCOL_VERSION_UNSUPPORTED"

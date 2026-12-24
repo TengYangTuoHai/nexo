@@ -48,13 +48,18 @@ import type {
   ImageFile,
   JsonValue,
   WorkMode,
+  MessageSearchHit,
   Method,
   Model,
   SubmissionAccepted,
   PiProgram,
   Project,
+  ProjectScript,
+  ProjectScripts,
   PromptImage,
   PromptFile,
+  ScriptResult,
+  SearchMessage,
   StoredFile,
   Response,
   Retry,
@@ -64,6 +69,7 @@ import type {
   TranscriptPage,
   UsageRecord,
 } from "./protocol";
+export type { MessageSearchHit, ProjectScript, ProjectScripts, SearchMessage };
 import type { QueueRewriteItem } from "./composerQueue";
 
 /** The part of a connection a command needs. `DaemonClient` satisfies it; a test
@@ -242,11 +248,7 @@ export type WorkspaceChange = {
 export type WorkspaceChanges = { isGitRepo: boolean; files: WorkspaceChange[]; truncated: boolean };
 export type WorkspaceFiles = { isGitRepo: boolean; files: string[]; truncated: boolean };
 export type WorkspaceChangePatch = { text: string; truncated: boolean };
-export type ProjectScript = { name: string; command: string };
-export type ProjectScripts = { revision: number; scripts: ProjectScript[]; setup: string | null };
-export type ProjectScriptResult = { exitCode: number | null; output: string; truncated: boolean };
-export type MessageSearchHit = { threadId: string; messageId: string; title: string; project: string; atMs: number | null; snippet: string };
-export type SearchMessage = { role: "user" | "assistant"; body: string; atMs: number | null; truncated: boolean };
+export type ProjectScriptResult = ScriptResult;
 export type GitDeliveryStatus = { head: string; branch: string | null; remote: string | null; upstream: string | null };
 export type GitPullRequest = { number: number; title: string; state: string; isDraft: boolean; url: string; mergeStateStatus: string | null };
 export type RemoveWorktreeAnswer = { threadId: string; removedPath: string };

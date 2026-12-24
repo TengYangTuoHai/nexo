@@ -21,6 +21,28 @@ pub const THREAD_COLUMNS: &str = "id, project_id, title, branch, worktree_path, 
      latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
      message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, pinned_at_ms, \
      archived_at_ms, deleted_at_ms, through_seq, agent, work_mode";
+pub const THREAD_JOIN_COLUMNS: &str = "t.id, t.project_id, t.title, t.branch, t.worktree_path, \
+     t.session_file, t.session_id, t.model_provider, t.model_id, t.model_name, t.thinking_level, \
+     t.status, t.run_id, t.latest_message_id, t.latest_message_role, t.latest_message_text, \
+     t.latest_message_at_ms, t.message_count, t.created_at_ms, t.updated_at_ms, t.settled_at_ms, \
+     t.unsettled_at_ms, t.pinned_at_ms, t.archived_at_ms, t.deleted_at_ms, t.through_seq, \
+     t.agent, t.work_mode, \
+     r.id, r.thread_id, r.status, r.requested_at_ms, r.started_at_ms, r.completed_at_ms, \
+     r.outcome_unknown";
+pub const THREAD_JOIN_RUN_OFFSET: usize = 28;
+pub const THREAD_HYDRATE_COLUMNS: &str = "t.id, t.project_id, t.title, t.branch, t.worktree_path, \
+     t.session_file, t.session_id, t.model_provider, t.model_id, t.model_name, t.thinking_level, \
+     t.status, t.run_id, t.latest_message_id, t.latest_message_role, t.latest_message_text, \
+     t.latest_message_at_ms, t.message_count, t.created_at_ms, t.updated_at_ms, t.settled_at_ms, \
+     t.unsettled_at_ms, t.pinned_at_ms, t.archived_at_ms, t.deleted_at_ms, t.through_seq, \
+     t.agent, t.work_mode, \
+     r.id, r.thread_id, r.status, r.requested_at_ms, r.started_at_ms, r.completed_at_ms, \
+     r.outcome_unknown, \
+     t.next_message, t.next_run, \
+     u.thread_id, u.context_used, u.context_size, u.input_tokens, u.output_tokens, \
+     u.cache_read_tokens, u.cache_write_tokens, u.through_seq";
+pub const THREAD_HYDRATE_COUNTERS_OFFSET: usize = 35;
+pub const THREAD_HYDRATE_USAGE_OFFSET: usize = 37;
 pub const MESSAGE_COLUMNS: &str = "id, thread_id, run_id, role, content_json, thinking_json, \
      at_ms, intent, stop_reason, output_tokens, duration_ms, streaming, through_seq";
 pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json, state, output, \
@@ -261,6 +283,27 @@ pub fn read_thread(row: &Row, connection: &Connection) -> Result<ThreadShell, St
         Some(run_id) => Some(read_run_by_id(connection, &run_id)?),
         None => None,
     };
+    build_thread(row, run)
+}
+
+pub fn read_thread_joined(row: &Row) -> Result<ThreadShell, StoreError> {
+    let run_id: Option<String> = row.get(12)?;
+    let run = match run_id {
+        Some(run_id) => {
+            let joined_id: Option<String> = row.get(THREAD_JOIN_RUN_OFFSET)?;
+            if joined_id.is_none() {
+                return Err(StoreError::Corrupt(format!(
+                    "a thread row points at run {run_id}, which is not there"
+                )));
+            }
+            Some(read_run_at(row, THREAD_JOIN_RUN_OFFSET)?)
+        }
+        None => None,
+    };
+    build_thread(row, run)
+}
+
+fn build_thread(row: &Row, run: Option<Run>) -> Result<ThreadShell, StoreError> {
     let model = match (row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?) {
         (Some(provider), Some(id)) => Some(Model {
             provider,
@@ -472,19 +515,23 @@ pub fn write_usage(connection: &Connection, usage: &Usage, at_ms: i64) -> Result
 }
 
 pub fn read_usage(row: &Row) -> Result<Usage, StoreError> {
+    read_usage_at(row, 0)
+}
+
+pub fn read_usage_at(row: &Row, offset: usize) -> Result<Usage, StoreError> {
     let count = |index: usize| -> Result<Option<u64>, StoreError> {
-        let value: Option<i64> = row.get(index)?;
+        let value: Option<i64> = row.get(offset + index)?;
         Ok(value.and_then(|value| u64::try_from(value).ok()))
     };
     Ok(Usage {
-        thread_id: row.get(0)?,
+        thread_id: row.get(offset)?,
         context_used: count(1)?,
         context_size: count(2)?,
         input_tokens: count(3)?,
         output_tokens: count(4)?,
         cache_read_tokens: count(5)?,
         cache_write_tokens: count(6)?,
-        through_seq: seq_from_row(row, 7)?,
+        through_seq: seq_from_row(row, offset + 7)?,
     })
 }
 
@@ -531,14 +578,18 @@ pub fn read_run_by_id(connection: &Connection, run_id: &str) -> Result<Run, Stor
 }
 
 pub fn read_run(row: &Row) -> Result<Run, StoreError> {
+    read_run_at(row, 0)
+}
+
+pub fn read_run_at(row: &Row, offset: usize) -> Result<Run, StoreError> {
     Ok(Run {
-        id: row.get(0)?,
-        thread_id: row.get(1)?,
-        status: untag(row.get::<_, String>(2)?)?,
-        requested_at_ms: row.get(3)?,
-        started_at_ms: row.get(4)?,
-        completed_at_ms: row.get(5)?,
-        outcome_unknown: row.get::<_, i64>(6)? != 0,
+        id: row.get(offset)?,
+        thread_id: row.get(offset + 1)?,
+        status: untag(row.get::<_, String>(offset + 2)?)?,
+        requested_at_ms: row.get(offset + 3)?,
+        started_at_ms: row.get(offset + 4)?,
+        completed_at_ms: row.get(offset + 5)?,
+        outcome_unknown: row.get::<_, i64>(offset + 6)? != 0,
     })
 }
 

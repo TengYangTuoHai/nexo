@@ -80,7 +80,13 @@ impl CommandReceipt {
     /// Decide what a repeated `commandId` means after the caller has verified
     /// that the request method matches this receipt's method.
     pub fn replay_for(&self, payload: &Value) -> Replay {
-        if !self.matches(payload) {
+        self.replay_for_match(self.matches(payload))
+    }
+
+    /// Decide what a repeated `commandId` means once the caller has verified
+    /// whether the request method and content match this receipt.
+    pub fn replay_for_match(&self, matches: bool) -> Replay {
+        if !matches {
             return Replay::Conflict;
         }
         match self.state {

@@ -28,10 +28,6 @@ impl Store {
         self.worker.call(move |connection| {
             let view = connection.unchecked_transaction()?;
             let through = read::newest_seq(&view)?;
-            let (thread, shell_only, project) = match &subscribe.scope {
-                Scope::Thread { thread_id } => (Some(thread_id.as_str()), false, None),
-                Scope::Shell { project_id } => (None, true, project_id.as_deref()),
-            };
             let cursor = subscribe.cursor.filter(|cursor| {
                 subscribe.store_id.as_ref() == Some(&store_id) && *cursor <= through
             });
@@ -45,49 +41,88 @@ impl Store {
                 // subscription also replays each thread's runtime row: a question
                 // waiting on a person lives there, and the sidebar row needs it
                 // to say "Input" rather than the time.
-                let predicate = "v.seq > ?1 AND v.seq <= ?2 \
-                    AND (?3 IS NULL OR v.thread_id = ?3) \
-                    AND (?4 = 0 OR v.kind IN ('threadUpsert', 'runtimeUpsert')) \
-                    AND (?5 IS NULL OR v.thread_id IN \
-                        (SELECT id FROM threads WHERE project_id = ?5))";
-                let count: i64 = view.query_row(
-                    &format!(
-                        "SELECT count(*) FROM (SELECT 1 FROM events v WHERE {predicate} LIMIT ?6)"
-                    ),
-                    params![
-                        cursor.get() as i64,
-                        through.get() as i64,
-                        thread,
-                        shell_only,
-                        project,
-                        (RESUME_MAX_GAP + 1) as i64
-                    ],
-                    |row| row.get(0),
-                )?;
+                let after = cursor.get() as i64;
+                let end = through.get() as i64;
+                let limit = (RESUME_MAX_GAP + 1) as i64;
+                let count: i64 = match &subscribe.scope {
+                    Scope::Thread { thread_id } => view
+                        .prepare_cached(
+                            "SELECT count(*) FROM (SELECT 1 FROM events v \
+                             WHERE v.thread_id = ?1 AND v.seq > ?2 AND v.seq <= ?3 LIMIT ?4)",
+                        )?
+                        .query_row(params![thread_id, after, end, limit], |row| row.get(0))?,
+                    Scope::Shell { project_id: None } => view
+                        .prepare_cached(
+                            "SELECT count(*) FROM (SELECT 1 FROM events v \
+                             WHERE v.seq > ?1 AND v.seq <= ?2 \
+                               AND v.kind IN ('threadUpsert', 'runtimeUpsert') LIMIT ?3)",
+                        )?
+                        .query_row(params![after, end, limit], |row| row.get(0))?,
+                    Scope::Shell {
+                        project_id: Some(project_id),
+                    } => view
+                        .prepare_cached(
+                            "SELECT count(*) FROM (SELECT 1 FROM events v \
+                             WHERE v.seq > ?1 AND v.seq <= ?2 \
+                               AND v.kind IN ('threadUpsert', 'runtimeUpsert') \
+                               AND v.thread_id IN (SELECT id FROM threads WHERE project_id = ?3) \
+                             LIMIT ?4)",
+                        )?
+                        .query_row(params![after, end, project_id, limit], |row| row.get(0))?,
+                };
                 if count <= RESUME_MAX_GAP as i64 {
-                    let mut statement = view.prepare(&format!(
-                        "SELECT v.payload_json FROM events v WHERE v.seq IN \
-                         (SELECT MAX(e.seq) FROM event_entities e JOIN events v ON v.seq = e.seq \
-                          WHERE {predicate} GROUP BY e.entity_kind, e.entity_id) ORDER BY v.seq"
-                    ))?;
-                    let mut rows = statement.query(params![
-                        cursor.get() as i64,
-                        through.get() as i64,
-                        thread,
-                        shell_only,
-                        project,
-                    ])?;
                     let mut events = Vec::<ThreadEvent>::new();
                     let mut bytes = 0;
-                    while let Some(row) = rows.next()? {
-                        let payload: String = row.get(0)?;
-                        bytes += payload.len();
-                        if bytes > REPLAY_PAYLOAD_BUDGET.min(MAX_FRAME_BYTES - 16 * 1024) {
-                            break;
+                    let budget = REPLAY_PAYLOAD_BUDGET.min(MAX_FRAME_BYTES - 16 * 1024);
+                    let mut collect = |rows: &mut rusqlite::Rows<'_>| -> Result<(), StoreError> {
+                        while let Some(row) = rows.next()? {
+                            let payload: String = row.get(0)?;
+                            bytes += payload.len();
+                            if bytes > budget {
+                                break;
+                            }
+                            events.push(serde_json::from_str(&payload)?);
                         }
-                        events.push(serde_json::from_str(&payload)?);
+                        Ok(())
+                    };
+                    match &subscribe.scope {
+                        Scope::Thread { thread_id } => {
+                            let mut statement = view.prepare_cached(
+                                "SELECT v.payload_json FROM events v WHERE v.seq IN \
+                                 (SELECT MAX(e.seq) FROM event_entities e JOIN events v ON v.seq = e.seq \
+                                  WHERE v.thread_id = ?1 AND v.seq > ?2 AND v.seq <= ?3 \
+                                  GROUP BY e.entity_kind, e.entity_id) ORDER BY v.seq",
+                            )?;
+                            let mut rows = statement.query(params![thread_id, after, end])?;
+                            collect(&mut rows)?;
+                        }
+                        Scope::Shell { project_id: None } => {
+                            let mut statement = view.prepare_cached(
+                                "SELECT v.payload_json FROM events v WHERE v.seq IN \
+                                 (SELECT MAX(e.seq) FROM event_entities e JOIN events v ON v.seq = e.seq \
+                                  WHERE v.seq > ?1 AND v.seq <= ?2 \
+                                    AND v.kind IN ('threadUpsert', 'runtimeUpsert') \
+                                  GROUP BY e.entity_kind, e.entity_id) ORDER BY v.seq",
+                            )?;
+                            let mut rows = statement.query(params![after, end])?;
+                            collect(&mut rows)?;
+                        }
+                        Scope::Shell {
+                            project_id: Some(project_id),
+                        } => {
+                            let mut statement = view.prepare_cached(
+                                "SELECT v.payload_json FROM events v WHERE v.seq IN \
+                                 (SELECT MAX(e.seq) FROM event_entities e JOIN events v ON v.seq = e.seq \
+                                  WHERE v.seq > ?1 AND v.seq <= ?2 \
+                                    AND v.kind IN ('threadUpsert', 'runtimeUpsert') \
+                                    AND v.thread_id IN (SELECT id FROM threads WHERE project_id = ?3) \
+                                  GROUP BY e.entity_kind, e.entity_id) ORDER BY v.seq",
+                            )?;
+                            let mut rows = statement.query(params![after, end, project_id])?;
+                            collect(&mut rows)?;
+                        }
                     }
-                    if bytes <= REPLAY_PAYLOAD_BUDGET.min(MAX_FRAME_BYTES - 16 * 1024) {
+                    if bytes <= budget {
                         return Ok(InitialView::Replay(Replay {
                             subscription_id: subscribe.subscription_id,
                             store_id,

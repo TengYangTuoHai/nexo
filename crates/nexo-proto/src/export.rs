@@ -5,7 +5,10 @@
 //! a test regenerates it and fails if it differs, so a protocol change without a
 //! regenerated file cannot be merged.
 
-use crate::{entities, envelope, error, events, fixtures, methods, pages, receipt, seq, subscribe};
+use crate::{
+    entities, envelope, error, events, fixtures, message_search, methods, pages, project_scripts,
+    receipt, seq, subscribe,
+};
 use ts_rs::TS;
 
 /// The header every generated file carries, so a reader knows not to edit it.
@@ -225,6 +228,12 @@ pub fn typescript_types() -> String {
         decl::<entities::SetupStage>(),
         decl::<entities::SetupPhase>(),
         decl::<entities::SetupStageStatus>(),
+        // message search and project scripts
+        decl::<message_search::MessageSearchHit>(),
+        decl::<message_search::SearchMessage>(),
+        decl::<project_scripts::ProjectScript>(),
+        decl::<project_scripts::ProjectScripts>(),
+        decl::<project_scripts::ScriptResult>(),
         // errors
         decl::<error::ErrorCode>(),
         decl::<error::Retry>(),

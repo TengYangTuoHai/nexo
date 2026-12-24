@@ -15,8 +15,7 @@ use nexo_proto::receipt::{CommandReceipt, ReceiptState, Replay};
 use nexo_proto::seq::Seq;
 use rusqlite::{Transaction, params};
 use serde_json::Value;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use sha2::{Digest, Sha256};
 
 /// Where a batch came from, when a Pi process did.
 ///
@@ -121,12 +120,12 @@ pub enum Claim {
 
 impl crate::Store {
     /// Appends a batch in one transaction and returns what it committed.
-    pub fn append(&self, append: Append) -> Result<Appended, StoreError> {
+    pub fn append(&self, mut append: Append) -> Result<Appended, StoreError> {
+        extract_append_images(&mut append, &self.state_dir);
         let listener = self.listener_slot();
-        let state_dir = self.state_dir.clone();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
-            let appended = append_batch(&transaction, &append, &state_dir)?;
+            let appended = append_batch(&transaction, &append)?;
             transaction.commit()?;
             notify(&listener, &appended.events);
             Ok(appended)
@@ -135,15 +134,17 @@ impl crate::Store {
 
     /// Appends several batches in one transaction, for a caller that produced
     /// them together and must not be half-visible.
-    pub fn append_all(&self, batches: Vec<Append>) -> Result<Vec<Appended>, StoreError> {
+    pub fn append_all(&self, mut batches: Vec<Append>) -> Result<Vec<Appended>, StoreError> {
+        for batch in &mut batches {
+            extract_append_images(batch, &self.state_dir);
+        }
         let listener = self.listener_slot();
-        let state_dir = self.state_dir.clone();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
             let mut out = Vec::with_capacity(batches.len());
             let mut committed = Vec::new();
             for batch in &batches {
-                let appended = append_batch(&transaction, batch, &state_dir)?;
+                let appended = append_batch(&transaction, batch)?;
                 committed.extend(appended.events.iter().cloned());
                 out.push(appended);
             }
@@ -174,13 +175,16 @@ impl crate::Store {
         let payload = payload.clone();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
+            let incoming_fingerprint = fingerprint(&method, &payload);
             if let Some(existing) = rows::read_receipt(&transaction, &command_id)? {
                 let receipt = to_receipt(&existing)?;
-                let answer = if existing.method == method {
-                    receipt.replay_for(&payload)
-                } else {
-                    Replay::Conflict
-                };
+                let matches = existing.method == method
+                    && if let Some(stored_payload) = &existing.payload {
+                        stored_payload == &payload
+                    } else {
+                        existing.fingerprint == incoming_fingerprint
+                    };
+                let answer = receipt.replay_for_match(matches);
                 transaction.commit()?;
                 return if receipt.state == ReceiptState::Received && answer != Replay::Conflict {
                     Ok(Claim::Claimed(receipt))
@@ -193,7 +197,7 @@ impl crate::Store {
                 thread_id: thread_id.clone(),
                 method: method.clone(),
                 state: tag_state(ReceiptState::Received)?,
-                fingerprint: fingerprint(&method, &payload),
+                fingerprint: incoming_fingerprint,
                 payload: Some(payload.clone()),
                 response: None,
                 created_at_ms: at_ms,
@@ -210,11 +214,13 @@ impl crate::Store {
     pub fn dispatch_command(&self, command_id: &str, at_ms: i64) -> Result<bool, StoreError> {
         let command_id = command_id.to_owned();
         self.worker.call(move |connection| {
-            Ok(connection.execute(
-                "UPDATE command_receipts SET state = 'dispatching', updated_at_ms = ?2 \
-             WHERE command_id = ?1 AND state = 'received'",
-                params![command_id, at_ms],
-            )? == 1)
+            Ok(connection
+                .prepare_cached(
+                    "UPDATE command_receipts SET state = 'dispatching', updated_at_ms = ?2 \
+                     WHERE command_id = ?1 AND state = 'received'",
+                )?
+                .execute(params![command_id, at_ms])?
+                == 1)
         })
     }
 
@@ -227,12 +233,12 @@ impl crate::Store {
     pub fn open_commands(&self, thread_id: &str) -> Result<usize, StoreError> {
         let thread_id = thread_id.to_owned();
         self.worker.call(move |connection| {
-            let dispatched = tag_state(ReceiptState::Dispatching)?;
-            let count: i64 = connection.query_row(
-                "SELECT COUNT(*) FROM command_receipts WHERE thread_id = ?1 AND (state = ?2 OR state = 'received')",
-                params![thread_id, dispatched],
-                |row| row.get(0),
-            )?;
+            let count: i64 = connection
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM command_receipts \
+                     WHERE thread_id = ?1 AND state IN ('received', 'dispatching')",
+                )?
+                .query_row([&thread_id], |row| row.get(0))?;
             Ok(usize::try_from(count).unwrap_or(usize::MAX))
         })
     }
@@ -263,8 +269,8 @@ impl crate::Store {
                 ReceiptState::Failed
             };
             transaction.execute(
-                "UPDATE command_receipts SET state = ?1, response_json = ?2, updated_at_ms = ?3 \
-                 WHERE command_id = ?4",
+                "UPDATE command_receipts SET state = ?1, response_json = ?2, payload_json = NULL, \
+                 updated_at_ms = ?3 WHERE command_id = ?4",
                 params![
                     tag_state(state)?,
                     serde_json::to_string(&response)?,
@@ -312,8 +318,8 @@ impl crate::Store {
                 ),
             );
             transaction.execute(
-                "UPDATE command_receipts SET state = ?1, response_json = ?2, updated_at_ms = ?3 \
-                 WHERE command_id = ?4",
+                "UPDATE command_receipts SET state = ?1, response_json = ?2, payload_json = NULL, \
+                 updated_at_ms = ?3 WHERE command_id = ?4",
                 params![
                     tag_state(ReceiptState::Unknown)?,
                     serde_json::to_string(&response)?,
@@ -332,11 +338,11 @@ impl crate::Store {
     pub fn thread_counters(&self, thread_id: &str) -> Result<IdCounters, StoreError> {
         let thread_id = thread_id.to_owned();
         self.worker.call(move |connection| {
-            let (next_message, next_run) = connection.query_row(
-                "SELECT next_message, next_run FROM threads WHERE id = ?1",
-                [&thread_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-            )?;
+            let (next_message, next_run) = connection
+                .prepare_cached("SELECT next_message, next_run FROM threads WHERE id = ?1")?
+                .query_row([&thread_id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                })?;
             Ok(IdCounters {
                 next_message: next_message.max(0) as u64,
                 next_run: next_run.max(0) as u64,
@@ -363,7 +369,6 @@ impl crate::Store {
     /// sees a consistent picture.
     pub fn recover(&self, at_ms: i64) -> Result<Vec<ThreadEvent>, StoreError> {
         let listener = self.listener_slot();
-        let state_dir = self.state_dir.clone();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
 
@@ -426,8 +431,7 @@ impl crate::Store {
                     });
                 }
                 published.extend(
-                    append_batch(&transaction, &Append::new(thread_id, at_ms, bodies), &state_dir)?
-                        .events,
+                    append_batch(&transaction, &Append::new(thread_id, at_ms, bodies))?.events,
                 );
             }
 
@@ -459,7 +463,6 @@ impl crate::Store {
                     append_batch(
                         &transaction,
                         &Append::new(run.thread_id.clone(), at_ms, bodies),
-                        &state_dir,
                     )?
                     .events,
                 );
@@ -487,7 +490,6 @@ impl crate::Store {
                                     runtime: Box::new(runtime),
                                 }],
                             ),
-                            &state_dir,
                         )?
                         .events,
                     );
@@ -497,7 +499,8 @@ impl crate::Store {
             // An action that was in flight when the daemon died may or may not
             // have reached Pi. It is not "failed", and it is not retried.
             transaction.execute(
-                "UPDATE command_receipts SET state = ?1, updated_at_ms = ?2 WHERE state = ?3",
+                "UPDATE command_receipts SET state = ?1, payload_json = NULL, updated_at_ms = ?2 \
+                 WHERE state = ?3",
                 params![
                     tag_state(ReceiptState::Unknown)?,
                     at_ms,
@@ -529,11 +532,20 @@ fn notify(slot: &std::sync::Mutex<Option<crate::CommitListener>>, events: &[Thre
     }
 }
 
-fn append_batch(
-    transaction: &Transaction,
-    append: &Append,
-    state_dir: &std::path::Path,
-) -> Result<Appended, StoreError> {
+/// Pulls inline call screenshots out to content-addressed files beside the
+/// thread before the SQLite write transaction begins, so base64 decoding,
+/// SHA-256 hashing and disk writes never block concurrent store operations.
+fn extract_append_images(append: &mut Append, state_dir: &std::path::Path) {
+    for body in &mut append.bodies {
+        if let EventBody::CallUpsert { call } = body {
+            if let Some(details) = call.details.as_mut() {
+                crate::blobs::extract_inline_images(details, state_dir, &append.thread_id);
+            }
+        }
+    }
+}
+
+fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, StoreError> {
     if let Some(source) = &append.source {
         if !sources::claim(transaction, &source.epoch, &append.earlier_sources, source.epoch_seq)? {
             return Ok(Appended {
@@ -547,10 +559,11 @@ fn append_batch(
     // the receipt in the same transaction as the first durable entities, so an
     // in-flight submission is visible to recovery and runtime reclamation.
     if let Some(command_id) = &append.command_id {
-        transaction.execute(
-            "UPDATE command_receipts SET thread_id = ?2 WHERE command_id = ?1 AND thread_id IS NULL",
-            params![command_id, append.thread_id],
-        )?;
+        transaction
+            .prepare_cached(
+                "UPDATE command_receipts SET thread_id = ?2 WHERE command_id = ?1 AND thread_id IS NULL",
+            )?
+            .execute(params![command_id, append.thread_id])?;
     }
 
     let mut events = Vec::with_capacity(append.bodies.len());
@@ -559,20 +572,18 @@ fn append_batch(
     } else {
         read::newest_seq(transaction)?
     };
+    let mut insert_event = transaction.prepare_cached(
+        "INSERT INTO events(seq, thread_id, kind, epoch, epoch_seq, schema_version, \
+         payload_json, occurred_at_ms, command_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+    )?;
+    let mut insert_entity = transaction.prepare_cached(
+        "INSERT INTO event_entities(seq, entity_kind, entity_id) VALUES(?1,?2,?3)",
+    )?;
     for body in &append.bodies {
         seq = seq
             .next()
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut body = body.clone();
-        // A tool result's screenshots leave the details here, before the event is
-        // serialised: the row, the live update and the replay a reconnecting window
-        // asks for all read this one form. The bytes go beside the thread; what
-        // stays is a reference a client resolves when the row is on screen.
-        if let EventBody::CallUpsert { call } = &mut body {
-            if let Some(details) = call.details.as_mut() {
-                crate::blobs::extract_inline_images(details, state_dir, &append.thread_id);
-            }
-        }
         // The store, not the projector, is what gives an entity its position.
         body.set_through_seq(seq);
         let event = ThreadEvent {
@@ -591,44 +602,40 @@ fn append_batch(
         };
         let payload = serde_json::to_string(&event)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        transaction.execute(
-            "INSERT INTO events(seq, thread_id, kind, epoch, epoch_seq, schema_version, \
-             payload_json, occurred_at_ms, command_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![
-                seq.get() as i64,
-                event.thread_id,
-                kind_of(&event.body),
-                event.epoch,
-                event.epoch_seq.map(|value| value.get() as i64),
-                nexo_proto::PROTOCOL_VERSION as i64,
-                payload,
-                event.at_ms,
-                event.command_id,
-            ],
-        )?;
+        insert_event.execute(params![
+            seq.get() as i64,
+            event.thread_id,
+            kind_of(&event.body),
+            event.epoch,
+            event.epoch_seq.map(|value| value.get() as i64),
+            nexo_proto::PROTOCOL_VERSION as i64,
+            payload,
+            event.at_ms,
+            event.command_id,
+        ])?;
         // The index records every entity the event speaks about, including one it
         // removes: a resync has to be told about a row that stopped existing.
         if let Some((kind, id)) = affected(&event.body) {
-            transaction.execute(
-                "INSERT INTO event_entities(seq, entity_kind, entity_id) VALUES(?1,?2,?3)",
-                params![seq.get() as i64, kind, id],
-            )?;
+            insert_entity.execute(params![seq.get() as i64, kind, id])?;
         }
         project(transaction, &event.body, event.at_ms)?;
         events.push(event);
     }
+    drop(insert_entity);
+    drop(insert_event);
 
     if let Some(counters) = append.counters {
         // Monotonic on purpose: a caller that somehow reports a lower value must
         // not send the counters backwards and cause an id to be minted twice.
-        transaction.execute(
-            "UPDATE threads SET next_message = MAX(next_message, ?1),                     next_run = MAX(next_run, ?2) WHERE id = ?3",
-            params![
+        transaction
+            .prepare_cached(
+                "UPDATE threads SET next_message = MAX(next_message, ?1), next_run = MAX(next_run, ?2) WHERE id = ?3",
+            )?
+            .execute(params![
                 i64::try_from(counters.next_message).unwrap_or(i64::MAX),
                 i64::try_from(counters.next_run).unwrap_or(i64::MAX),
                 append.thread_id,
-            ],
-        )?;
+            ])?;
     }
 
     Ok(Appended {
@@ -767,13 +774,54 @@ fn tag_state(state: ReceiptState) -> Result<String, StoreError> {
         .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
-/// A short stand-in for the payload, kept so a repeat can be spotted without
-/// comparing whole bodies. It is not a security measure: it only has to tell an
-/// accidental id reuse apart from a genuine retry.
+/// Deterministic SHA-256 hex digest over the method and canonicalized JSON
+/// payload (sorted object keys recursively), kept after terminal receipt
+/// payloads are stripped so repeats and id-reuse conflicts stay distinguishable.
 fn fingerprint(method: &str, payload: &Value) -> String {
-    let mut hasher = DefaultHasher::new();
-    method.hash(&mut hasher);
-    // `Value` has no `Hash`, so the canonical text is what gets mixed in.
-    payload.to_string().hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    let mut hasher = Sha256::new();
+    hasher.update((method.len() as u64).to_le_bytes());
+    hasher.update(method.as_bytes());
+    hash_canonical_json(&mut hasher, payload);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn hash_canonical_json(hasher: &mut Sha256, value: &Value) {
+    match value {
+        Value::Null => hasher.update(b"null"),
+        Value::Bool(true) => hasher.update(b"true"),
+        Value::Bool(false) => hasher.update(b"false"),
+        Value::Number(number) => {
+            hasher.update(b"n:");
+            hasher.update(number.to_string().as_bytes());
+        }
+        Value::String(text) => {
+            hasher.update(b"s:");
+            hasher.update((text.len() as u64).to_le_bytes());
+            hasher.update(text.as_bytes());
+        }
+        Value::Array(items) => {
+            hasher.update(b"a:");
+            hasher.update((items.len() as u64).to_le_bytes());
+            for item in items {
+                hash_canonical_json(hasher, item);
+            }
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_unstable_by_key(|(key, _)| *key);
+            hasher.update(b"o:");
+            hasher.update((entries.len() as u64).to_le_bytes());
+            for (key, val) in entries {
+                hasher.update((key.len() as u64).to_le_bytes());
+                hasher.update(key.as_bytes());
+                hash_canonical_json(hasher, val);
+            }
+        }
+    }
 }
