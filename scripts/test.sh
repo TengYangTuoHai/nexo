@@ -102,4 +102,11 @@ if [[ -z "${AGY_BINARY:-}" ]]; then
   export AGY_BINARY="$PWD/tests/support/fake-agy"
 fi
 
+# Isolate historical transcript scanning (`usage.list`) from the developer's
+# real `~/.pi`, `~/.claude`, `~/.codex`, `~/.dsh`, `~/.omp`, `~/.ei` histories
+# unless the caller explicitly provided a scan root.
+if [[ -z "${NEXO_USAGE_SCAN_HOME:-}" ]]; then
+  export NEXO_USAGE_SCAN_HOME="$STATE"
+fi
+
 NEXO_PORT=0 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

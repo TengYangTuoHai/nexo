@@ -68,7 +68,12 @@ PATH_EXTENSIONS = ("", ".ts", ".tsx", "/index.ts", "/index.tsx")
 
 # `transparent` is deliberately not here: naming no fill is not choosing a color, and
 # the app writes it where a control has a background in one state and none in another.
-COLOR_LITERAL = re.compile(r"""["'](?:#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|color-mix\()""")
+# Runtime channel serializers (`rgba(${r}, ...)`) are excluded because their channels
+# are computed from theme tokens or hashed identities rather than painted literally.
+COMMENT_LINE = re.compile(r"^\s*(?://|/\*|\*)")
+COLOR_LITERAL = re.compile(
+    r"""["'`](?:#[0-9a-fA-F]{3,8}\b|(?:rgba?|hsla?)\(\s*(?!\$\{)|color-mix\()"""
+)
 DECLARATION = re.compile(r"^(?:const|let|var|export const|export let|type|export type)\b")
 
 # Where a transition's tempo or curve is set. The value is examined separately: a
@@ -121,6 +126,8 @@ def check_theme_tokens(problems: list[str]) -> None:
             # file's own left margin; the repository indents every block by two.
             if line[:1] not in ("", " ", "\t", "\n") and line.strip():
                 statement = line
+            if COMMENT_LINE.match(line):
+                continue
             match = COLOR_LITERAL.search(line)
             if not match:
                 continue
@@ -305,6 +312,7 @@ def check_native_boundary(problems: list[str]) -> None:
 
 
 BINARY_EXPORT = re.compile(r"""export\s+(\w+_BINARY)="\$PWD/([^"]+)\"""")
+PS1_FIXTURE = re.compile(r'^\s*(\w+_BINARY)\s*=\s*"([^"]+)"', re.M)
 BINARY_READ = re.compile(r"""["'](\w+_BINARY)["']""")
 
 
@@ -318,6 +326,19 @@ def check_test_isolation(problems: list[str]) -> None:
             fail(problems, "test-isolation", f"scripts/test.sh names {name}={path}, which does not exist")
         elif not os.access(os.path.join(ROOT, path), os.X_OK):
             fail(problems, "test-isolation", f"scripts/test.sh names {name}={path}, which is not executable")
+    ps1_wrapper = read("scripts/test.ps1")
+    ps1_replaced = {}
+    for name, raw_path in PS1_FIXTURE.findall(ps1_wrapper):
+        path = raw_path.replace("\\", "/")
+        ps1_replaced[name] = path
+        if not os.path.isfile(os.path.join(ROOT, path)):
+            fail(problems, "test-isolation", f"scripts/test.ps1 names {name}={raw_path}, which does not exist")
+    for name in sorted(set(replaced) - set(ps1_replaced)):
+        fail(
+            problems,
+            "test-isolation",
+            f"scripts/test.sh replaces {name} but scripts/test.ps1 does not",
+        )
     read_names = set()
     for path in glob.glob(os.path.join(ROOT, "crates/*/src/**/*.rs"), recursive=True):
         read_names |= set(BINARY_READ.findall(read(os.path.relpath(path, ROOT))))
@@ -328,6 +349,12 @@ def check_test_isolation(problems: list[str]) -> None:
             problems,
             "test-isolation",
             f"{name} picks a program but scripts/test.sh replaces no such variable; a test would reach the installed one",
+        )
+    for name in sorted(read_names - set(ps1_replaced)):
+        fail(
+            problems,
+            "test-isolation",
+            f"{name} picks a program but scripts/test.ps1 replaces no such variable; a Windows test would reach the installed one",
         )
     for path in glob.glob(os.path.join(ROOT, "tests/*.test.ts*")):
         name = os.path.relpath(path, ROOT)

@@ -40,8 +40,9 @@ if (-not $state) {
 
 $saved = @{}
 $names = @(
-  "NEXO_STATE_DIR", "NEXO_HELPER_PATH", "NEXO_PORT", "PI_BINARY", "DSH_BINARY",
-  "CODEX_BINARY", "CLAUDE_BINARY", "OMP_BINARY", "EI_BINARY", "AGY_BINARY"
+  "NEXO_STATE_DIR", "NEXO_HELPER_PATH", "NEXO_PORT", "NEXO_USAGE_SCAN_HOME",
+  "PI_BINARY", "DSH_BINARY", "CODEX_BINARY", "CLAUDE_BINARY", "OMP_BINARY",
+  "EI_BINARY", "AGY_BINARY"
 )
 foreach ($name in $names) {
   $saved[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -52,6 +53,11 @@ try {
   $env:NEXO_HELPER_PATH = $helper
   # An OS-assigned port keeps this run's daemon clear of a fixed-port daemon.
   $env:NEXO_PORT = "0"
+  # Isolate historical transcript scanning (`usage.list`) from the developer's
+  # real agent directories unless the caller explicitly set a scan root.
+  if (-not $env:NEXO_USAGE_SCAN_HOME) {
+    $env:NEXO_USAGE_SCAN_HOME = $state
+  }
   $fixtures = [ordered]@{
     PI_BINARY = "tests\support\fake-pi.cmd"
     DSH_BINARY = "tests\support\fake-dsh.cmd"

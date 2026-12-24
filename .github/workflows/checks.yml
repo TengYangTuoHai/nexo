@@ -19,3 +19,25 @@ jobs:
           # published daemon-v* tag; a shallow clone has no tag to compare with.
           fetch-depth: 0
       - run: make lint
+
+  rust-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Workspace crate unit tests
+        run: cargo test -p nexo-proto -p nexo-store -p nexo-core -p nexo-service -p nexo-daemon --locked --lib
+      - name: Protocol tests
+        run: cargo test -p nexo-proto --locked
+      - name: Store tests
+        run: cargo test -p nexo-store --locked
+      - name: Core integration tests
+        run: cargo test -p nexo-core --locked --test projection --test runtime --test claude --test agy
+      - name: Daemon LAN tests
+        run: cargo test -p nexo-daemon --locked --test lan

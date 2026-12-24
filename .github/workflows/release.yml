@@ -19,7 +19,20 @@ concurrency:
   group: release
 
 jobs:
+  check:
+    # The publish job refuses a reused daemon version after every platform
+    # has built. The same lint runs here first, so a missing bump fails in
+    # seconds and no package job starts.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 scripts/lint-architecture.py
   package:
+    needs: check
     permissions:
       contents: read
     strategy:
@@ -97,6 +110,21 @@ jobs:
         run: |
           scripts/package-macos.sh --arch ${{ matrix.arch }} -o dist
           python3 scripts/test-release-macos.py dist/Nexo-macos-${{ matrix.arch }}.zip
+      # The macOS runner is the repository's own Mac, whose login keychain holds
+      # the signing identity `package-macos.sh` selects. An ad-hoc fallback would
+      # publish binaries that prompt the firewall again, so make a locked or
+      # missing identity fail the job instead of silently publishing ad-hoc.
+      - name: Check the macOS signature
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          set -euo pipefail
+          for item in dist/Nexo.app dist/Nexo.app/Contents/Resources/nexo-daemon; do
+            codesign --verify --strict "$item"
+            if ! codesign -dvv "$item" 2>&1 | grep -q '^Authority='; then
+              echo "$item is ad-hoc signed: check the nexo-mac runner's login keychain" >&2
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           # The artifact is the platform directory's contents: the app and daemon
@@ -110,6 +138,7 @@ jobs:
           compression-level: 0
 
   package-windows:
+    needs: check
     permissions:
       contents: read
     # Runs on a GitHub-hosted Windows runner (the self-hosted Windows/WSL
@@ -159,6 +188,7 @@ jobs:
           compression-level: 0
 
   package-android:
+    needs: check
     # The Android APK builds on the repository's own Mac, the runner that has the
     # Android SDK and JDK, so it takes its turn with the two macOS jobs.
     runs-on: nexo-mac
