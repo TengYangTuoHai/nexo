@@ -74,6 +74,17 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
+    /// Every adapted agent, in canonical order.
+    pub const ALL: [AgentKind; 7] = [
+        AgentKind::Pi,
+        AgentKind::Dsh,
+        AgentKind::Codex,
+        AgentKind::Claude,
+        AgentKind::Omp,
+        AgentKind::Ei,
+        AgentKind::Agy,
+    ];
+
     /// The word the wire and the store use.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -1358,6 +1369,36 @@ pub enum PathSource {
     /// A login shell was asked and answered, so a Pi installed by a version
     /// manager is reachable.
     LoginShell,
+}
+
+/// Configuration and resolved executable status for one adapted agent on this
+/// daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentConfig {
+    /// Which agent this entry describes.
+    pub agent: AgentKind,
+    /// Whether this agent is enabled for new threads and model discovery.
+    pub enabled: bool,
+    /// The executable path the user explicitly configured. Null means auto-detect
+    /// from the agent's `*_BINARY` environment variable or `PATH`.
+    pub binary_path: Option<String>,
+    /// The executable the daemon would launch right now, or null when none could
+    /// be resolved.
+    pub resolved: Option<String>,
+    /// Why there is no executable to start, when `resolved` is null.
+    pub problem: Option<String>,
+}
+
+/// Every adapted agent's configuration and resolved executable status on this
+/// daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSettings {
+    /// One entry per adapted agent, in canonical order.
+    pub agents: Vec<AgentConfig>,
+    /// Where the PATH the daemon searches came from.
+    pub path_source: PathSource,
 }
 
 /// How far a managed worktree has got. The setup runs on its own thread, so this

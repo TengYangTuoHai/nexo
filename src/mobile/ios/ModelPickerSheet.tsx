@@ -55,6 +55,7 @@ import starFilledIcon from "../../../assets/icons/star-filled.svg";
 
 export type IosModelPickerSheetProps = {
   agent: AgentKind;
+  enabledAgents?: () => AgentKind[];
   hasThread: boolean;
   current: ThreadModel | null;
   currentLevel: string | null;

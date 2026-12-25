@@ -239,6 +239,7 @@ panel errors stay where the control that caused them is.
 | Select popup open and close | opacity fade, `0.97` scale and 3pt slide from trigger, `instant`, ease-out | instant, appears and leaves at rest |
 | Select option highlight | background color, `instant`, ease-out | instant |
 | Switch toggle | NSH `Switch` track color and knob transform | instant |
+| Agent row hover, expand or collapse | row wash `instant` ease-out; disclosure chevron rotates `90deg` `instant` ease-in-out while the indented binary-path drawer joins or leaves with the layout commit | instant; chevron and drawer settle at rest |
 | Button hover and press | wash color `instant`; press scales by `SCALE.press`, `instant`, soft settle (hover does not grow the button) | instant |
 | Text field focus | border and focus ring, `instant`, ease-out | instant |
 

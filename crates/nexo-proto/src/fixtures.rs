@@ -546,6 +546,37 @@ pub fn pi_program_searched() -> PiProgram {
     }
 }
 
+/// Multi-agent settings snapshot: one enabled agent with a custom binary, one
+/// disabled agent, and one enabled agent missing on PATH.
+pub fn agent_settings() -> AgentSettings {
+    AgentSettings {
+        agents: vec![
+            AgentConfig {
+                agent: AgentKind::Pi,
+                enabled: true,
+                binary_path: Some("/Users/dev/.local/bin/pi".to_owned()),
+                resolved: Some("/Users/dev/.local/bin/pi".to_owned()),
+                problem: None,
+            },
+            AgentConfig {
+                agent: AgentKind::Codex,
+                enabled: false,
+                binary_path: None,
+                resolved: Some("/opt/homebrew/bin/codex".to_owned()),
+                problem: None,
+            },
+            AgentConfig {
+                agent: AgentKind::Claude,
+                enabled: true,
+                binary_path: None,
+                resolved: None,
+                problem: Some("no claude program was found on the PATH the daemon has".to_owned()),
+            },
+        ],
+        path_source: PathSource::LoginShell,
+    }
+}
+
 /// A worktree setup halfway through: the checkout exists, the agent stage has not
 /// started, and the fetch could not reach the remote — which is why a stage can be
 /// a warning without the setup having failed.
@@ -1043,6 +1074,7 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("receipt-unknown", named(&receipt_unknown())),
         ("pi-program-named", named(&pi_program_named())),
         ("pi-program-searched", named(&pi_program_searched())),
+        ("agent-settings", named(&agent_settings())),
         ("event-interrupted", named(&event_interrupted())),
         ("worktree-setup-running", named(&worktree_setup_running())),
         ("event-worktree-setup", named(&event_worktree_setup())),
@@ -1125,6 +1157,17 @@ pub fn invalid() -> Vec<(&'static str, &'static str, Value)> {
             json!({
                 "configured": null, "resolved": "/opt/homebrew/bin/pi", "problem": null,
                 "pathSource": "telepathy",
+            }),
+        ),
+        (
+            "agent-settings-unknown-agent",
+            "an agent settings entry that names an agent this protocol does not know",
+            json!({
+                "agents": [{
+                    "agent": "telepathy", "enabled": true, "binaryPath": null,
+                    "resolved": null, "problem": null,
+                }],
+                "pathSource": "inherited",
             }),
         ),
     ]

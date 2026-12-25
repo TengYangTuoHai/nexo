@@ -52,6 +52,12 @@ impl Service {
             return Err(ServiceError::BadRequest("a thread needs a title".into()));
         }
         let agent = agent_field(payload)?;
+        if !self.store.agent_enabled(agent)? {
+            return Err(ServiceError::BadRequest(format!(
+                "agent {} is disabled in settings",
+                agent.as_str()
+            )));
+        }
         let requested_project = payload
             .get("projectId")
             .and_then(Value::as_str)

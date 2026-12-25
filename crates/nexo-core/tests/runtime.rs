@@ -17,6 +17,7 @@ fn manager(scratch: &Scratch, limit: usize) -> RuntimeManager {
     let environment = Environment::detect(EnvironmentConfig {
         pi_binary: Some(fake_pi(scratch).to_string_lossy().into_owned()),
         extra_path: Vec::new(),
+        ..Default::default()
     });
     RuntimeManager::new(environment, limit)
 }
@@ -45,6 +46,7 @@ fn manager_with_a_slow_agent(scratch: &Scratch) -> Arc<RuntimeManager> {
     let environment = Environment::detect(EnvironmentConfig {
         pi_binary: Some(program.to_string_lossy().into_owned()),
         extra_path: Vec::new(),
+        ..Default::default()
     });
     Arc::new(RuntimeManager::new(environment, 4))
 }
@@ -185,6 +187,7 @@ fn a_missing_pi_is_reported_as_a_missing_program() {
     let environment = Environment::detect(EnvironmentConfig {
         pi_binary: Some(scratch.path().join("no-pi-here").to_string_lossy().into_owned()),
         extra_path: Vec::new(),
+        ..Default::default()
     });
     let runtimes = RuntimeManager::new(environment, 4);
 

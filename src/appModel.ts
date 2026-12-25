@@ -56,7 +56,12 @@ import { scopedProjectId } from "./environmentIdentity";
 import { expandProjectScope, groupProjects, selectedProjectGroups } from "./projectGrouping";
 import { ProjectRepositories } from "./projectRepositories";
 import type { SidebarThreadAction } from "./sidebarThreadMenu";
-import { AGENT_CHOICES } from "./agents";
+import {
+  clearAgentSettings,
+  enabledAgentKinds,
+  isAgentEnabled,
+  noteAgentSettings,
+} from "./agentSettings";
 import {
   availableAgentPresets,
   beginAgentPresetsRead,
@@ -96,6 +101,7 @@ import {
   type PermissionMode,
 } from "./permissions";
 import {
+  clearAgentCatalog,
   clearCatalogFetching,
   clearThinkingLevels,
   catalogModels,
@@ -234,12 +240,16 @@ export {
 export { commandsForThread, connectionError, reportFailure } from "./model/errors";
 export {
   beginSettingsRead,
+  clearAgentBinaryPath,
   invalidateSettingsReads,
   openSettings,
-  savePiProgram,
+  refreshSettingsAgents,
+  saveAgentBinaryPath,
   settingsOpen,
   settingsReadIsCurrent,
+  toggleAgentEnabled,
 } from "./model/settings";
+import { setOnAgentSettingsMutated } from "./model/settings";
 export {
   addDraftTerminalContext,
   changeComposerDraft,
@@ -1226,18 +1236,43 @@ function loadThreadThinkingLevels(
   return catalogLevelsInFlight;
 }
 
+/** Reads the daemon's multi-agent settings snapshot so pickers and draft
+ * preferences know which agents are enabled on `environmentId`. Older daemons
+ * without `environment.agents` are ignored so every agent stays available. */
+export function refreshAgentSettings(environmentId: EnvironmentId): Promise<void> {
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null || !environmentReady(environmentId)) return Promise.resolve();
+  return daemon
+    .agentSettings()
+    .then((snapshot) => {
+      noteAgentSettings(environmentId, snapshot);
+    })
+    .catch(() => {
+      /* Older remote daemons without `environment.agents` keep all agents enabled. */
+    });
+}
+
+/** Drops one agent's cached model catalog after its enabled flag or binary path
+ * changed in Settings so the next picker open probes the updated executable. */
+export function invalidateAgentCatalog(environmentId: EnvironmentId, agent: AgentKind): void {
+  if (catalogEnvironment !== environmentId) return;
+  catalogLoaded.delete(agent);
+  catalogCachesRead.delete(agent);
+  clearAgentCatalog(agent);
+}
+
 /** The cache is a head start, not an answer: it fills the rail while the live read
  * is on its way and never empties rows the daemon already kept. */
 function readDraftCatalogCaches(scope: ModelCatalogScope, generation: number): void {
-  for (const choice of AGENT_CHOICES) {
-    if (catalogCachesRead.has(choice.id)) continue;
-    catalogCachesRead.add(choice.id);
+  for (const agent of enabledAgentKinds(scope.environment)) {
+    if (catalogCachesRead.has(agent)) continue;
+    catalogCachesRead.add(agent);
     void scope.daemon
-      .cachedCatalog(choice.id)
+      .cachedCatalog(agent)
       .then((answer) => {
-        if (!catalogScopeIsCurrent(scope, generation) || catalogLoaded.has(choice.id)) return;
-        noteCachedModels(choice.id, answer.data);
-        syncRememberedModel(scope.environment, choice.id);
+        if (!catalogScopeIsCurrent(scope, generation) || catalogLoaded.has(agent)) return;
+        noteCachedModels(agent, answer.data);
+        syncRememberedModel(scope.environment, agent);
         focusModel(preferredModel(scope.environment));
       })
       /* A cache that cannot answer is not a failure to report: the live read is
@@ -1257,13 +1292,15 @@ function warmThreadCatalog(scope: ModelCatalogScope, generation: number): Promis
 
 function warmDraftAgent(scope: ModelCatalogScope, generation: number): Promise<void> {
   readDraftCatalogCaches(scope, generation);
-  return loadCatalogAgent(scope, generation, preferredAgent(scope.environment)).then(() => undefined);
+  const agent = preferredAgent(scope.environment);
+  if (!isAgentEnabled(scope.environment, agent)) return Promise.resolve();
+  return loadCatalogAgent(scope, generation, agent).then(() => undefined);
 }
 
 function warmDraftAgents(scope: ModelCatalogScope, generation: number): Promise<void> {
   readDraftCatalogCaches(scope, generation);
   return Promise.all(
-    AGENT_CHOICES.map((choice) => loadCatalogAgent(scope, generation, choice.id)),
+    enabledAgentKinds(scope.environment).map((agent) => loadCatalogAgent(scope, generation, agent)),
   ).then(() => undefined);
 }
 
@@ -2797,6 +2834,9 @@ export function startEnvironments(): void {
     const pending = echoes.filter((echo) => !echoIsProjected(echo));
     if (pending.length !== echoes.length) submissionEchoes.set(pending);
   });
+  setOnAgentSettingsMutated((environmentId, agent) => {
+    invalidateAgentCatalog(environmentId, agent);
+  });
   setEnvironmentHooks({
     onUpdate: (environmentId, events) => {
       const echoes = submissionEchoes();
@@ -2844,6 +2884,7 @@ export function startEnvironments(): void {
           draftEnvironment.set(environmentId);
         }
         void refreshProjects(environmentId).catch((error: unknown) => reportFailure("projects.list", error));
+        void refreshAgentSettings(environmentId);
         if (environmentId === activeEnvironmentId()) {
           connectionError.set("");
           probeWorkspace();
@@ -2855,6 +2896,7 @@ export function startEnvironments(): void {
       }
     },
     onStoreChanged: (environmentId) => {
+      clearAgentSettings(environmentId);
       forgetEnvironmentState(environmentId);
     },
     onResync: (environmentId, reason) => {

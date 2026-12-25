@@ -76,6 +76,8 @@ import type {
   WorktreeSetup,
   PathSource,
   PiProgram,
+  AgentConfig,
+  AgentSettings,
 } from "./protocol";
 
 /** The method table, as the wire spells it. Kept here so a decode can refuse a
@@ -160,7 +162,9 @@ export const METHODS: readonly Method[] = [
   "environment.info",
   "environment.ping",
   "environment.piProgram",
-  "environment.setPiProgram"
+  "environment.setPiProgram",
+  "environment.agents",
+  "environment.setAgent",
 ];
 
 /** The largest integer JavaScript represents exactly; a sequence past it is a
@@ -546,6 +550,32 @@ export function checkPiProgram(value: unknown, path = "value"): PiProgram {
     fail(path, "not both a Pi program to start and a reason there is none");
   }
   return program;
+}
+
+export function checkAgentConfig(value: unknown, path = "value"): AgentConfig {
+  const object = record(value, path);
+  const config: AgentConfig = {
+    agent: enumField(object, "agent", path, AGENT_KINDS),
+    enabled: boolean(object, "enabled", path),
+    binaryPath: optionalString(object, "binaryPath", path),
+    resolved: optionalString(object, "resolved", path),
+    problem: optionalString(object, "problem", path),
+  };
+  if (config.resolved === null && config.problem === null) {
+    fail(path, "a reason why there is no agent program to start");
+  }
+  if (config.resolved !== null && config.problem !== null) {
+    fail(path, "not both an agent program to start and a reason there is none");
+  }
+  return config;
+}
+
+export function checkAgentSettings(value: unknown, path = "value"): AgentSettings {
+  const object = record(value, path);
+  return {
+    agents: optionalList(object, "agents", path, checkAgentConfig),
+    pathSource: enumField(object, "pathSource", path, PATH_SOURCES),
+  };
 }
 
 function checkRun(value: unknown, path: string): Run {

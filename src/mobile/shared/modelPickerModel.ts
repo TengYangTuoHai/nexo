@@ -29,6 +29,7 @@ export type ThinkingNote = "afterFirstTurn" | "none" | "loading";
 
 export type ModelPickerModelProps = {
   agent: AgentKind;
+  enabledAgents?: () => AgentKind[];
   hasThread: boolean;
   current: ThreadModel | null;
 };
@@ -47,23 +48,33 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
   const query = signal("");
   const rail = signal<RailKind>(props.agent);
 
-  const visibleAgents = (): AgentKind[] =>
-    props.hasThread ? [props.agent] : AGENT_CHOICES.map((choice) => choice.id);
+  const visibleAgents = (): AgentKind[] => {
+    if (props.hasThread) return [props.agent];
+    return props.enabledAgents?.() ?? AGENT_CHOICES.map((choice) => choice.id);
+  };
 
   const searching = (): boolean => query().trim() !== "";
   const searchingAllAgents = (): boolean =>
     !props.hasThread && searching() && rail() !== "favorites";
 
   const offered = computed<CatalogModel[]>(() => {
+    const allowed = visibleAgents();
+    if (allowed.length === 0) return [];
+    const allowedSet = new Set(allowed);
     const activeRail = rail();
     if (activeRail === "favorites") {
-      const base = props.hasThread ? catalogModels(props.agent) : availableModels();
+      const base = props.hasThread
+        ? catalogModels(props.agent)
+        : availableModels().filter((model) => allowedSet.has(model.agent));
       return railModels(base, "favorites");
     }
     /* A draft's rail is a starting scope, not a hard filter: searching across
-     * all agents finds a model the person names even from another chip. */
-    if (searchingAllAgents()) return availableModels();
-    return railModels(catalogModels(activeRail), activeRail);
+     * all enabled agents finds a model the person names even from another chip. */
+    if (searchingAllAgents()) {
+      return availableModels().filter((model) => allowedSet.has(model.agent));
+    }
+    const targetRail = allowedSet.has(activeRail) ? activeRail : allowed[0];
+    return railModels(catalogModels(targetRail), targetRail);
   });
 
   const rows = computed(() => filterModels(offered(), query()));
@@ -90,6 +101,7 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
   };
 
   const emptyMessage = (): string => {
+    if (!props.hasThread && visibleAgents().length === 0) return t("model.allAgentsDisabled");
     if (catalogFetching()) return t("mobile.loadingModels");
     if (searching()) return t("mobile.noModelsFound");
     if (rail() === "favorites") return t("mobile.noFavoriteModels");

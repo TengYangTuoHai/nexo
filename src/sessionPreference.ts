@@ -17,6 +17,7 @@
 
 import { Storage, signal } from "nsh";
 import { AGENT_KINDS, isAgentKind } from "./agentKinds";
+import { enabledAgentKinds, isAgentEnabled } from "./agentSettings";
 import type { CatalogModel } from "./modelCatalog";
 import type { AgentKind, WorkMode } from "./protocol";
 import type { EnvironmentId } from "./threads";
@@ -61,7 +62,9 @@ function machineOf(preference: SessionPreference, environment: EnvironmentId): M
  * The stored word is read as Pi when this build does not know it, which is what a
  * window written before the choice existed means. */
 export function preferredAgent(environment: EnvironmentId): AgentKind {
-  return machineOf(preferred(), environment).model?.agent ?? preferred().agent;
+  const candidate = machineOf(preferred(), environment).model?.agent ?? preferred().agent;
+  if (isAgentEnabled(environment, candidate)) return candidate;
+  return enabledAgentKinds(environment)[0] ?? candidate;
 }
 
 /** Keeps the agent the user just chose, for the machines that have no model of
@@ -71,15 +74,20 @@ export function rememberAgent(agent: AgentKind): void {
 }
 
 /** The model to start a new session on this machine with, `null` before one was
- * picked there or after the stored one turned out not to exist in its catalog. */
+ * picked there, when its agent is currently disabled, or after the stored one
+ * turned out not to exist in its catalog. */
 export function preferredModel(environment: EnvironmentId): CatalogModel | null {
-  return machineOf(preferred(), environment).model;
+  const model = machineOf(preferred(), environment).model;
+  if (model !== null && !isAgentEnabled(environment, model.agent)) return null;
+  return model;
 }
 
 /** The thinking level to start a new session on this machine with, `null` before
- * one was picked there. */
+ * one was picked there or when the remembered model's agent is disabled. */
 export function preferredThinkingLevel(environment: EnvironmentId): string | null {
-  return machineOf(preferred(), environment).thinkingLevel;
+  const machine = machineOf(preferred(), environment);
+  if (machine.model !== null && !isAgentEnabled(environment, machine.model.agent)) return null;
+  return machine.thinkingLevel;
 }
 
 /** The work mode a new session of this agent should start with, `null` before

@@ -1,22 +1,29 @@
 /**
- * Settings window visibility and daemon Pi program read/save state.
+ * Settings window visibility and daemon multi-agent configuration actions.
  *
- * Pure leaf over `daemonCommands`, `environments`, `permissions`, and
- * `settingsWindow`.
+ * Pure leaf over `daemonCommands`, `environments`, `permissions`, `agentSettings`,
+ * and `settingsWindow`.
  */
 
 import { signal } from "nsh";
 import { isAvailable, Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
+import { noteAgentSettings } from "../agentSettings";
 import { DaemonFailure } from "../daemonCommands";
 import { commandsForEnvironment, environmentReady } from "../environments";
 import { closePermissionsMenu } from "../permissions";
+import type { AgentKind } from "../protocol";
+import type { EnvironmentId } from "../threads";
 import {
-  notePiProgram,
-  notePiRefusal,
-  notePiSaving,
-  piDraft,
-  piSaving,
+  agentBinaryDraft,
+  agentSaving,
+  beginAgentsRead,
+  noteAgentBinaryDraft,
+  noteAgentRefusal,
+  noteAgentSaving,
+  noteAgentsLoadError,
+  noteAgentsUnsupported,
+  noteSettingsAgents,
   settingsEnvironmentId,
 } from "../settingsWindow";
 
@@ -25,13 +32,18 @@ import {
  * so a value handed to it as a prop would be the one it opened with. */
 export const settingsOpen = signal(false);
 
+let onAgentSettingsMutated: ((environmentId: EnvironmentId, agent: AgentKind) => void) | null = null;
+
+/** Registers a callback invoked after an agent setting is updated on a daemon
+ * so the model catalog can drop stale entries for that agent. */
+export function setOnAgentSettingsMutated(
+  listener: ((environmentId: EnvironmentId, agent: AgentKind) => void) | null,
+): void {
+  onAgentSettingsMutated = listener;
+}
+
 /** Opens the settings window from the sidebar's control or menu, or focuses it
- * if it is already open.
- *
- * The read happens on open rather than at startup: the answer is a couple of `stat`
- * calls the daemon makes, not something worth doing before the transcript is on
- * screen, and a panel that opened with a stale path would show a program the daemon
- * had stopped using. */
+ * if it is already open. */
 export function openSettings() {
   closePermissionsMenu();
   if (settingsOpen()) {
@@ -43,8 +55,8 @@ export function openSettings() {
 
 let settingsReadGeneration = 0;
 
-/** Starts one read of Pi's program for settings, and returns its generation: a
- * response is shown only while it is still the newest read. */
+/** Starts one read of agent settings for the settings window, returning its
+ * generation so stale answers from an earlier open or environment are ignored. */
 export function beginSettingsRead(): number {
   return ++settingsReadGeneration;
 }
@@ -54,39 +66,101 @@ export function settingsReadIsCurrent(generation: number): boolean {
   return generation === settingsReadGeneration;
 }
 
-/** Makes every response in flight stale, as closing the page does. */
+/** Makes every response in flight stale, as closing the window does. */
 export function invalidateSettingsReads(): void {
   ++settingsReadGeneration;
 }
 
-/** Names the Pi in the field, or clears the setting when the field is empty.
- *
- * The panel stays open on a refusal and shows the daemon's words: a rejected path is
- * something to fix and retry, and closing would throw away both the draft and the
- * reason. On success the panel redraws from the answer, which is the daemon saying
- * what it would exec now — not what this window typed into it. */
-export function savePiProgram() {
+/** Reads every adapted agent's configuration from `environmentId` for the
+ * Settings → Agents page. */
+export function refreshSettingsAgents(environmentId: EnvironmentId, generation: number): void {
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null || !environmentReady(environmentId)) return;
+  beginAgentsRead();
+  void daemon
+    .agentSettings()
+    .then((snapshot) => {
+      if (!settingsReadIsCurrent(generation)) return;
+      noteAgentSettings(environmentId, snapshot);
+      noteSettingsAgents(snapshot);
+    })
+    .catch((error: unknown) => {
+      if (!settingsReadIsCurrent(generation)) return;
+      if (error instanceof DaemonFailure && error.code === "UNSUPPORTED") {
+        noteAgentsUnsupported(true);
+        return;
+      }
+      noteAgentsLoadError(error instanceof Error ? error.message : String(error));
+    });
+}
+
+/** Enables or disables one agent on the currently selected Settings environment. */
+export function toggleAgentEnabled(agent: AgentKind, enabled: boolean): void {
   const environmentId = settingsEnvironmentId();
   const daemon = commandsForEnvironment(environmentId);
-  if (daemon === null || !environmentReady(environmentId) || piSaving()) return;
+  if (daemon === null || !environmentReady(environmentId) || agentSaving(agent)) return;
   const generation = settingsReadGeneration;
-  const named = piDraft().trim();
-  notePiSaving(true);
-  notePiRefusal(null);
+  noteAgentSaving(agent, true);
+  noteAgentRefusal(agent, null);
   void daemon
-    .setPiProgram(named === "" ? null : named)
-    .then((program) => {
-      if (generation === settingsReadGeneration) notePiProgram(program);
+    .setAgent(agent, { enabled })
+    .then((snapshot) => {
+      noteAgentSettings(environmentId, snapshot);
+      onAgentSettingsMutated?.(environmentId, agent);
+      if (generation === settingsReadGeneration) noteSettingsAgents(snapshot, agent);
     })
     .catch((error: unknown) => {
       if (generation !== settingsReadGeneration) return;
-      notePiRefusal(
+      noteAgentRefusal(
+        agent,
         error instanceof DaemonFailure
           ? error.message
-          : t("errors.methodFailed", { method: "environment.setPiProgram", detail: error instanceof Error ? error.message : String(error) }),
+          : t("errors.methodFailed", {
+              method: "environment.setAgent",
+              detail: error instanceof Error ? error.message : String(error),
+            }),
       );
     })
     .finally(() => {
-      if (generation === settingsReadGeneration) notePiSaving(false);
+      if (generation === settingsReadGeneration) noteAgentSaving(agent, false);
     });
+}
+
+/** Saves the binary path typed for `agent` (or clears it when empty). */
+export function saveAgentBinaryPath(agent: AgentKind): void {
+  const environmentId = settingsEnvironmentId();
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null || !environmentReady(environmentId) || agentSaving(agent)) return;
+  const generation = settingsReadGeneration;
+  const named = agentBinaryDraft(agent).trim();
+  noteAgentSaving(agent, true);
+  noteAgentRefusal(agent, null);
+  void daemon
+    .setAgent(agent, { binaryPath: named === "" ? null : named })
+    .then((snapshot) => {
+      noteAgentSettings(environmentId, snapshot);
+      onAgentSettingsMutated?.(environmentId, agent);
+      if (generation === settingsReadGeneration) noteSettingsAgents(snapshot, agent);
+    })
+    .catch((error: unknown) => {
+      if (generation !== settingsReadGeneration) return;
+      noteAgentRefusal(
+        agent,
+        error instanceof DaemonFailure
+          ? error.message
+          : t("errors.methodFailed", {
+              method: "environment.setAgent",
+              detail: error instanceof Error ? error.message : String(error),
+            }),
+      );
+    })
+    .finally(() => {
+      if (generation === settingsReadGeneration) noteAgentSaving(agent, false);
+    });
+}
+
+/** Clears the configured binary path for `agent` so the daemon resolves it from PATH. */
+export function clearAgentBinaryPath(agent: AgentKind): void {
+  noteAgentBinaryDraft(agent, "");
+  saveAgentBinaryPath(agent);
 }

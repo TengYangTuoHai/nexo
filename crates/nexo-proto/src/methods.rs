@@ -170,10 +170,15 @@ pub enum Method {
     /// executable is refused rather than remembered, because a setting that cannot
     /// work only shows up later as a Pi that will not start.
     EnvironmentSetPiProgram,
+    /// Reads every adapted agent's enabled state, configured binary path, and
+    /// currently resolved executable on this daemon.
+    EnvironmentAgents,
+    /// Updates one adapted agent's enabled state and/or configured binary path.
+    EnvironmentSetAgent,
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 80] = [
+pub const METHODS: [Method; 82] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -254,6 +259,8 @@ pub const METHODS: [Method; 80] = [
     Method::EnvironmentPing,
     Method::EnvironmentPiProgram,
     Method::EnvironmentSetPiProgram,
+    Method::EnvironmentAgents,
+    Method::EnvironmentSetAgent,
 ];
 
 impl Method {
@@ -340,6 +347,8 @@ impl Method {
             Method::EnvironmentPing => "environment.ping",
             Method::EnvironmentPiProgram => "environment.piProgram",
             Method::EnvironmentSetPiProgram => "environment.setPiProgram",
+            Method::EnvironmentAgents => "environment.agents",
+            Method::EnvironmentSetAgent => "environment.setAgent",
         }
     }
 
@@ -381,6 +390,7 @@ impl Method {
                 | Method::EnvironmentInfo
                 | Method::EnvironmentPing
                 | Method::EnvironmentPiProgram
+                | Method::EnvironmentAgents
                 | Method::SubscribeShell
                 | Method::SubscribeThread
                 | Method::SubscribeCancel
@@ -507,6 +517,8 @@ impl FromStr for Method {
             "environment.ping" => Ok(Method::EnvironmentPing),
             "environment.piProgram" => Ok(Method::EnvironmentPiProgram),
             "environment.setPiProgram" => Ok(Method::EnvironmentSetPiProgram),
+            "environment.agents" => Ok(Method::EnvironmentAgents),
+            "environment.setAgent" => Ok(Method::EnvironmentSetAgent),
             _ => Err(UnknownMethodName {
                 name: name.to_owned(),
             }),

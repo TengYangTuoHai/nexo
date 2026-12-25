@@ -186,6 +186,8 @@ pub fn typescript_types() -> String {
         decl::<entities::StoreInfo>(),
         decl::<entities::PiProgram>(),
         decl::<entities::PathSource>(),
+        decl::<entities::AgentConfig>(),
+        decl::<entities::AgentSettings>(),
         decl::<entities::Model>(),
         decl::<entities::ModelChoice>(),
         decl::<entities::RunStatus>(),

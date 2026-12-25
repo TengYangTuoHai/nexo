@@ -1,0 +1,26 @@
+{
+  "agents": [
+    {
+      "agent": "pi",
+      "binaryPath": "/Users/dev/.local/bin/pi",
+      "enabled": true,
+      "problem": null,
+      "resolved": "/Users/dev/.local/bin/pi"
+    },
+    {
+      "agent": "codex",
+      "binaryPath": null,
+      "enabled": false,
+      "problem": null,
+      "resolved": "/opt/homebrew/bin/codex"
+    },
+    {
+      "agent": "claude",
+      "binaryPath": null,
+      "enabled": true,
+      "problem": "no claude program was found on the PATH the daemon has",
+      "resolved": null
+    }
+  ],
+  "pathSource": "loginShell"
+}

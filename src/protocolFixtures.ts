@@ -1467,6 +1467,32 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "problem": null,
     "resolved": "/opt/homebrew/bin/pi"
   },
+  "agent-settings": {
+    "agents": [
+      {
+        "agent": "pi",
+        "binaryPath": "/Users/dev/.local/bin/pi",
+        "enabled": true,
+        "problem": null,
+        "resolved": "/Users/dev/.local/bin/pi"
+      },
+      {
+        "agent": "codex",
+        "binaryPath": null,
+        "enabled": false,
+        "problem": null,
+        "resolved": "/opt/homebrew/bin/codex"
+      },
+      {
+        "agent": "claude",
+        "binaryPath": null,
+        "enabled": true,
+        "problem": "no claude program was found on the PATH the daemon has",
+        "resolved": null
+      }
+    ],
+    "pathSource": "loginShell"
+  },
   "event-interrupted": {
     "atMs": 1700000005000,
     "body": {
@@ -1670,6 +1696,19 @@ export const PROTOCOL_BAD_FIXTURES: Record<string, unknown> = {
     "problem": null,
     "resolved": "/opt/homebrew/bin/pi"
   },
+  // an agent settings entry that names an agent this protocol does not know
+  "agent-settings-unknown-agent": {
+    "agents": [
+      {
+        "agent": "telepathy",
+        "binaryPath": null,
+        "enabled": true,
+        "problem": null,
+        "resolved": null
+      }
+    ],
+    "pathSource": "inherited"
+  },
 };
 
 /** The method table, as the wire spells it. */
@@ -1754,4 +1793,6 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "environment.ping",
   "environment.piProgram",
   "environment.setPiProgram",
+  "environment.agents",
+  "environment.setAgent",
 ];

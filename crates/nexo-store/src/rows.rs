@@ -185,6 +185,24 @@ pub fn read_project(row: &Row) -> Result<Project, StoreError> {
 /// The setting key for the Pi program the user named.
 pub const PI_PROGRAM_KEY: &str = "pi_program";
 
+/// The setting key for an agent's configured binary path.
+///
+/// Pi keeps its legacy `"pi_program"` key so existing stores and `--pi-binary`
+/// seeds stay compatible without a migration.
+pub fn agent_binary_key(agent: AgentKind) -> String {
+    match agent {
+        AgentKind::Pi => PI_PROGRAM_KEY.to_owned(),
+        other => format!("agent_binary/{}", other.as_str()),
+    }
+}
+
+/// The setting key for whether an agent is enabled.
+///
+/// Absent means enabled (the default for all adapted agents).
+pub fn agent_enabled_key(agent: AgentKind) -> String {
+    format!("agent_enabled/{}", agent.as_str())
+}
+
 /// Names the Pi program the daemon should start, or clears the setting.
 ///
 /// Like `projects`, this is a direct write and not an event: no client reconciles

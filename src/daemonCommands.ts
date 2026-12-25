@@ -34,6 +34,7 @@
 import type { DaemonClient, RequestOptions } from "./daemonClient";
 import { DaemonOutcomeUnknown } from "./daemonClient";
 import {
+  checkAgentSettings,
   checkPiProgram,
   checkProject,
   checkThreadShell,
@@ -44,6 +45,7 @@ import {
 } from "./protocolCheck";
 import type {
   AgentKind,
+  AgentSettings,
   CallImage,
   ImageFile,
   JsonValue,
@@ -722,6 +724,26 @@ export class DaemonCommands {
   setPiProgram(program: string | null): Promise<PiProgram> {
     return this.call("environment.setPiProgram", { program }, (value) =>
       checkPiProgram(value, "answer"),
+    );
+  }
+
+  /** Reads every adapted agent's enabled state, configured binary path, and
+   * resolved executable on this daemon. */
+  agentSettings(): Promise<AgentSettings> {
+    return this.call("environment.agents", {}, (value) => checkAgentSettings(value, "answer"));
+  }
+
+  /** Updates one adapted agent's enabled flag and/or configured binary path.
+   * Omitted fields remain unchanged; `binaryPath: null` clears a custom path. */
+  setAgent(
+    agent: AgentKind,
+    patch: { enabled?: boolean; binaryPath?: string | null },
+  ): Promise<AgentSettings> {
+    const payload: Record<string, JsonValue> = { agent };
+    if (patch.enabled !== undefined) payload.enabled = patch.enabled;
+    if (patch.binaryPath !== undefined) payload.binaryPath = patch.binaryPath;
+    return this.call("environment.setAgent", payload, (value) =>
+      checkAgentSettings(value, "answer"),
     );
   }
 

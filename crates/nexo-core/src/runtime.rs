@@ -1071,6 +1071,7 @@ mod tests {
         let mut initial = Environment::detect(EnvironmentConfig {
             pi_binary: None,
             extra_path: Vec::new(),
+            ..Default::default()
         });
         initial.use_cached_path("/inherited".to_owned(), PathSource::Inherited);
         let manager = RuntimeManager::new(initial, 1);

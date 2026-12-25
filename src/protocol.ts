@@ -57,6 +57,42 @@ export type PiProgram = {
 export type PathSource = "inherited"
   | "loginShell";
 
+export type AgentConfig = {
+  /**
+   * Which agent this entry describes.
+   */
+  agent: AgentKind,
+  /**
+   * Whether this agent is enabled for new threads and model discovery.
+   */
+  enabled: boolean,
+  /**
+   * The executable path the user explicitly configured. Null means auto-detect
+   * from the agent's `*_BINARY` environment variable or `PATH`.
+   */
+  binaryPath: string | null,
+  /**
+   * The executable the daemon would launch right now, or null when none could
+   * be resolved.
+   */
+  resolved: string | null,
+  /**
+   * Why there is no executable to start, when `resolved` is null.
+   */
+  problem: string | null,
+};
+
+export type AgentSettings = {
+  /**
+   * One entry per adapted agent, in canonical order.
+   */
+  agents: Array<AgentConfig>,
+  /**
+   * Where the PATH the daemon searches came from.
+   */
+  pathSource: PathSource,
+};
+
 export type Model = {
   provider: string,
   id: string,
@@ -1181,7 +1217,7 @@ export type ServerFrame = {
 };
 
 export const PROTOCOL_VERSION = 2 as const;
-export const ACTION_METHODS: readonly Method[] = ["threads.submit", "pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.setAgentPreset", "pi.killJob", "pi.forkSession", "pi.jobInput", "pi.setHarnessCredential", "pi.clearHarnessCredential", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "projects.saveScripts", "projects.delete", "workspace.runScript", "workspace.commit", "workspace.push", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
+export const ACTION_METHODS: readonly Method[] = ["threads.submit", "pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.setAgentPreset", "pi.killJob", "pi.forkSession", "pi.jobInput", "pi.setHarnessCredential", "pi.clearHarnessCredential", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "projects.saveScripts", "projects.delete", "workspace.runScript", "workspace.commit", "workspace.push", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram", "environment.setAgent"];
 
 /** Every method this protocol accepts. */
 export type Method =
@@ -1264,7 +1300,9 @@ export type Method =
   | "environment.info"
   | "environment.ping"
   | "environment.piProgram"
-  | "environment.setPiProgram";
+  | "environment.setPiProgram"
+  | "environment.agents"
+  | "environment.setAgent";
 
 /** Default project for legacy callers. */
 export const DEFAULT_PROJECT_ID = "nexo";

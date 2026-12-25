@@ -82,6 +82,7 @@ fn parse(dir: &Path, name: &str) {
         "thread-shell" | "thread-shell-worktree" => check::<entities::ThreadShell>(value),
         "project" => check::<entities::Project>(value),
         "pi-program-named" | "pi-program-searched" => check::<entities::PiProgram>(value),
+        "agent-settings" => check::<entities::AgentSettings>(value),
         "transcript-page" | "transcript-page-empty" | "transcript-page-truncated" => {
             check::<TranscriptPage>(value)
         }
@@ -198,6 +199,9 @@ fn every_invalid_fixture_is_refused() {
             }
             "pi-program-unknown-path-source" => {
                 serde_json::from_value::<entities::PiProgram>(value).is_err()
+            }
+            "agent-settings-unknown-agent" => {
+                serde_json::from_value::<entities::AgentSettings>(value).is_err()
             }
             other => panic!("no type is mapped for the invalid fixture {other}"),
         };

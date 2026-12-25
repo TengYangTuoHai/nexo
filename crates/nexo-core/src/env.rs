@@ -16,7 +16,9 @@
 //!   and "Pi is missing" and "Node is missing" are different answers a user can
 //!   act on.
 
+use nexo_proto::entities::AgentKind;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
@@ -35,12 +37,19 @@ pub const SHELL_PROBE_MAX_BYTES: usize = 64 * 1024;
 /// short enough that installing Pi is noticed without a restart.
 pub const FAILURE_RETRY_AFTER: Duration = Duration::from_secs(15);
 
-/// What the daemon knows about how to start Pi.
+/// What the daemon knows about how to start adapted agents.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentConfig {
-    /// The user's own choice, from settings. Wins over everything else when set.
+    /// The user's own choice for Pi, from settings. Kept alongside `agent_binaries`
+    /// for callers that construct `EnvironmentConfig` directly.
+    #[serde(default)]
     pub pi_binary: Option<String>,
+    /// Per-agent configured binary paths, keyed by `AgentKind::as_str()`.
+    /// Wins over `*_BINARY` environment variables and `PATH` when set.
+    #[serde(default)]
+    pub agent_binaries: BTreeMap<String, String>,
     /// Extra directories to search, e.g. a version manager's bin.
+    #[serde(default)]
     pub extra_path: Vec<String>,
 }
 
@@ -68,7 +77,7 @@ impl std::fmt::Display for LaunchError {
         match self {
             LaunchError::ConfiguredPathUnusable(path) => write!(
                 f,
-                "the Pi program you set ({path}) is not an executable file; fix the setting rather than letting another Pi be used"
+                "the program you set ({path}) is not an executable file; fix the setting rather than letting another binary be used"
             ),
             LaunchError::NotFound { program, path } => {
                 write!(
@@ -84,7 +93,7 @@ impl std::fmt::Display for LaunchError {
                 "{program} runs under `{interpreter}`, which is not on the PATH the daemon has"
             ),
             LaunchError::ConfiguredPathEmpty => {
-                write!(f, "the Pi program setting is empty; set a path or clear it to use the one on your PATH")
+                write!(f, "the program setting is empty; set a path or clear it to use the one on your PATH")
             }
         }
     }
@@ -147,21 +156,52 @@ impl Environment {
         &self.path.path
     }
 
-    /// The program the user named, if any.
-    pub fn configured_pi(&self) -> Option<&str> {
-        self.config.pi_binary.as_deref()
+    /// The program the user named for one agent, if any.
+    pub fn configured_binary(&self, agent: AgentKind) -> Option<&str> {
+        self.config
+            .agent_binaries
+            .get(agent.as_str())
+            .map(String::as_str)
+            .or_else(|| match agent {
+                AgentKind::Pi => self.config.pi_binary.as_deref(),
+                _ => None,
+            })
     }
 
-    /// Names (or clears) the program the user chose, keeping the PATH already
-    /// probed.
+    /// Names (or clears) the program the user chose for one agent, keeping the
+    /// PATH already probed.
     ///
-    /// Changing which Pi to run is not a reason to forget a login shell's PATH:
-    /// that probe is about where *any* program lives, and re-running it costs a
-    /// shell startup. An empty or blank value means "no setting", which is how a
-    /// client clears it.
-    pub fn set_configured_pi(&mut self, program: Option<&str>) {
+    /// Changing which binary to run is not a reason to forget a login shell's
+    /// PATH: that probe is about where *any* program lives, and re-running it
+    /// costs a shell startup. An empty or blank value means "no setting", which
+    /// is how a client clears it.
+    pub fn set_configured_binary(&mut self, agent: AgentKind, program: Option<&str>) {
         let named = program.unwrap_or_default().trim();
-        self.config.pi_binary = (!named.is_empty()).then(|| named.to_owned());
+        let entry = (!named.is_empty()).then(|| named.to_owned());
+        match &entry {
+            Some(path) => {
+                self.config
+                    .agent_binaries
+                    .insert(agent.as_str().to_owned(), path.clone());
+            }
+            None => {
+                self.config.agent_binaries.remove(agent.as_str());
+            }
+        }
+        if agent == AgentKind::Pi {
+            self.config.pi_binary = entry;
+        }
+    }
+
+    /// The program the user named for Pi, if any.
+    pub fn configured_pi(&self) -> Option<&str> {
+        self.configured_binary(AgentKind::Pi)
+    }
+
+    /// Names (or clears) the Pi program the user chose, keeping the PATH already
+    /// probed.
+    pub fn set_configured_pi(&mut self, program: Option<&str>) {
+        self.set_configured_binary(AgentKind::Pi, program);
     }
 
     /// Adopts a PATH a previous probe produced.
@@ -218,33 +258,34 @@ impl Environment {
 
     /// Finds the program that runs one agent.
     ///
-    /// Pi follows the user's setting, then an inherited `PI_BINARY`, then `pi` on
-    /// the PATH. DeepSeek Harness has no setting yet, so it follows `DSH_BINARY`
-    /// and then `dsh`; Codex follows `CODEX_BINARY`/`codex`, Claude Code follows
-    /// `CLAUDE_BINARY`/`claude`, omp follows `OMP_BINARY`/`omp`, and ei follows
-    /// `EI_BINARY`/`ei` (or the older standalone `ei-agent`). Each resolves
-    /// against the child PATH and checks the interpreter named by its shebang.
-    pub fn resolve_agent(
-        &self,
-        agent: nexo_proto::entities::AgentKind,
-    ) -> Result<AgentLaunch, LaunchError> {
+    /// Every agent follows the same priority: the user's configured binary path in
+    /// settings, then its inherited `*_BINARY` environment variable, then its
+    /// executable name(s) on the child PATH. Each resolves against the child PATH
+    /// and checks the interpreter named by its shebang.
+    pub fn resolve_agent(&self, agent: AgentKind) -> Result<AgentLaunch, LaunchError> {
         match agent {
-            nexo_proto::entities::AgentKind::Pi => self.resolve_pi(),
-            nexo_proto::entities::AgentKind::Dsh => self.resolve_dsh(),
-            nexo_proto::entities::AgentKind::Codex => self.resolve_codex(),
-            nexo_proto::entities::AgentKind::Claude => self.resolve_claude(),
-            nexo_proto::entities::AgentKind::Omp => self.resolve_omp(),
-            nexo_proto::entities::AgentKind::Ei => self.resolve_ei(),
-            nexo_proto::entities::AgentKind::Agy => self.resolve_agy(),
+            AgentKind::Pi => self.resolve_pi(),
+            AgentKind::Dsh => self.resolve_dsh(),
+            AgentKind::Codex => self.resolve_codex(),
+            AgentKind::Claude => self.resolve_claude(),
+            AgentKind::Omp => self.resolve_omp(),
+            AgentKind::Ei => self.resolve_ei(),
+            AgentKind::Agy => self.resolve_agy(),
         }
     }
 
-    /// Finds the Pi program to exec, following the fixed priority: the user's
-    /// setting, then an inherited `PI_BINARY`, then `pi` on the PATH.
-    pub fn resolve_pi(&self) -> Result<AgentLaunch, LaunchError> {
+    /// Shared resolution rule for every adapted agent: configured setting first,
+    /// then an inherited `*_BINARY` override, then the default binary name(s) on
+    /// the child PATH.
+    fn resolve_program(
+        &self,
+        agent: AgentKind,
+        env_var: &str,
+        default_names: &[&str],
+    ) -> Result<AgentLaunch, LaunchError> {
         let path = self.path.path.clone();
 
-        if let Some(configured) = self.config.pi_binary.as_deref() {
+        if let Some(configured) = self.configured_binary(agent) {
             let trimmed = configured.trim();
             if trimmed.is_empty() {
                 return Err(LaunchError::ConfiguredPathEmpty);
@@ -256,7 +297,7 @@ impl Environment {
             return self.with_interpreter(candidate.to_path_buf(), path);
         }
 
-        if let Some(inherited) = std::env::var_os("PI_BINARY") {
+        if let Some(inherited) = std::env::var_os(env_var) {
             let inherited = inherited.to_string_lossy().into_owned();
             if !inherited.trim().is_empty() {
                 let candidate = Path::new(inherited.trim());
@@ -267,176 +308,55 @@ impl Environment {
                         inherited.trim().to_owned(),
                     ));
                 }
-                return self.with_interpreter(candidate.to_path_buf(), path.clone());
+                return self.with_interpreter(candidate.to_path_buf(), path);
             }
         }
 
-        match find_in_path("pi", &path) {
-            Some(found) => self.with_interpreter(found, path),
-            None => Err(LaunchError::NotFound {
-                program: "pi".to_owned(),
-                path,
-            }),
+        for name in default_names {
+            if let Some(found) = find_in_path(name, &path) {
+                return self.with_interpreter(found, path);
+            }
         }
+
+        Err(LaunchError::NotFound {
+            program: default_names.first().copied().unwrap_or(agent.as_str()).to_owned(),
+            path,
+        })
     }
 
-    /// Finds the DeepSeek Harness program to exec: an inherited `DSH_BINARY`, then
-    /// `dsh` on the PATH.
+    /// Finds the Pi program to exec: the user's setting, then `PI_BINARY`, then `pi` on PATH.
+    pub fn resolve_pi(&self) -> Result<AgentLaunch, LaunchError> {
+        self.resolve_program(AgentKind::Pi, "PI_BINARY", &["pi"])
+    }
+
+    /// Finds the DeepSeek Harness program to exec: the user's setting, then `DSH_BINARY`, then `dsh` on PATH.
     pub fn resolve_dsh(&self) -> Result<AgentLaunch, LaunchError> {
-        let path = self.path.path.clone();
-        if let Some(inherited) = std::env::var_os("DSH_BINARY") {
-            let inherited = inherited.to_string_lossy().into_owned();
-            if !inherited.trim().is_empty() {
-                let candidate = Path::new(inherited.trim());
-                if !is_executable(candidate) {
-                    // Inherited from whoever started the daemon: a bad value there
-                    // is still a bad value.
-                    return Err(LaunchError::ConfiguredPathUnusable(
-                        inherited.trim().to_owned(),
-                    ));
-                }
-                return self.with_interpreter(candidate.to_path_buf(), path);
-            }
-        }
-        match find_in_path("dsh", &path) {
-            Some(found) => self.with_interpreter(found, path),
-            None => Err(LaunchError::NotFound {
-                program: "dsh".to_owned(),
-                path,
-            }),
-        }
+        self.resolve_program(AgentKind::Dsh, "DSH_BINARY", &["dsh"])
     }
 
-    /// Finds the Codex program to exec: an inherited `CODEX_BINARY`, then `codex`
-    /// on the PATH.
+    /// Finds the Codex program to exec: the user's setting, then `CODEX_BINARY`, then `codex` on PATH.
     pub fn resolve_codex(&self) -> Result<AgentLaunch, LaunchError> {
-        let path = self.path.path.clone();
-        if let Some(inherited) = std::env::var_os("CODEX_BINARY") {
-            let inherited = inherited.to_string_lossy().into_owned();
-            if !inherited.trim().is_empty() {
-                let candidate = Path::new(inherited.trim());
-                if !is_executable(candidate) {
-                    // Inherited from whoever started the daemon: a bad value there
-                    // is still a bad value.
-                    return Err(LaunchError::ConfiguredPathUnusable(
-                        inherited.trim().to_owned(),
-                    ));
-                }
-                return self.with_interpreter(candidate.to_path_buf(), path);
-            }
-        }
-        match find_in_path("codex", &path) {
-            Some(found) => self.with_interpreter(found, path),
-            None => Err(LaunchError::NotFound {
-                program: "codex".to_owned(),
-                path,
-            }),
-        }
+        self.resolve_program(AgentKind::Codex, "CODEX_BINARY", &["codex"])
     }
 
-    /// Finds the Claude Code program to exec: an inherited `CLAUDE_BINARY`, then `claude`
-    /// on the PATH.
+    /// Finds the Claude Code program to exec: the user's setting, then `CLAUDE_BINARY`, then `claude` on PATH.
     pub fn resolve_claude(&self) -> Result<AgentLaunch, LaunchError> {
-        let path = self.path.path.clone();
-        if let Some(inherited) = std::env::var_os("CLAUDE_BINARY") {
-            let inherited = inherited.to_string_lossy().into_owned();
-            if !inherited.trim().is_empty() {
-                let candidate = Path::new(inherited.trim());
-                if !is_executable(candidate) {
-                    // Inherited from whoever started the daemon: a bad value there
-                    // is still a bad value.
-                    return Err(LaunchError::ConfiguredPathUnusable(
-                        inherited.trim().to_owned(),
-                    ));
-                }
-                return self.with_interpreter(candidate.to_path_buf(), path);
-            }
-        }
-        match find_in_path("claude", &path) {
-            Some(found) => self.with_interpreter(found, path),
-            None => Err(LaunchError::NotFound {
-                program: "claude".to_owned(),
-                path,
-            }),
-        }
+        self.resolve_program(AgentKind::Claude, "CLAUDE_BINARY", &["claude"])
     }
 
-    /// Finds the Google Antigravity CLI program to exec: an inherited `AGY_BINARY`,
-    /// then `agy` on the PATH.
+    /// Finds the Google Antigravity CLI program to exec: the user's setting, then `AGY_BINARY`, then `agy` on PATH.
     pub fn resolve_agy(&self) -> Result<AgentLaunch, LaunchError> {
-        let path = self.path.path.clone();
-        if let Some(inherited) = std::env::var_os("AGY_BINARY") {
-            let inherited = inherited.to_string_lossy().into_owned();
-            if !inherited.trim().is_empty() {
-                let candidate = Path::new(inherited.trim());
-                if !is_executable(candidate) {
-                    return Err(LaunchError::ConfiguredPathUnusable(
-                        inherited.trim().to_owned(),
-                    ));
-                }
-                return self.with_interpreter(candidate.to_path_buf(), path);
-            }
-        }
-        match find_in_path("agy", &path) {
-            Some(found) => self.with_interpreter(found, path),
-            None => Err(LaunchError::NotFound {
-                program: "agy".to_owned(),
-                path,
-            }),
-        }
+        self.resolve_program(AgentKind::Agy, "AGY_BINARY", &["agy"])
     }
 
-    /// Finds the omp program to exec: an inherited `OMP_BINARY`, then `omp` on the
-    /// PATH. Like Pi, omp is a program of its own, so there is no setting for it
-    /// yet.
+    /// Finds the omp program to exec: the user's setting, then `OMP_BINARY`, then `omp` on PATH.
     pub fn resolve_omp(&self) -> Result<AgentLaunch, LaunchError> {
-        let path = self.path.path.clone();
-        if let Some(inherited) = std::env::var_os("OMP_BINARY") {
-            let inherited = inherited.to_string_lossy().into_owned();
-            if !inherited.trim().is_empty() {
-                let candidate = Path::new(inherited.trim());
-                if !is_executable(candidate) {
-                    // Inherited from whoever started the daemon: a bad value there
-                    // is still a bad value.
-                    return Err(LaunchError::ConfiguredPathUnusable(
-                        inherited.trim().to_owned(),
-                    ));
-                }
-                return self.with_interpreter(candidate.to_path_buf(), path);
-            }
-        }
-        match find_in_path("omp", &path) {
-            Some(found) => self.with_interpreter(found, path),
-            None => Err(LaunchError::NotFound {
-                program: "omp".to_owned(),
-                path,
-            }),
-        }
+        self.resolve_program(AgentKind::Omp, "OMP_BINARY", &["omp"])
     }
 
+    /// Finds the ei program to exec: the user's setting, then `EI_BINARY`, then `ei` (or legacy `ei-agent`) on PATH.
     pub fn resolve_ei(&self) -> Result<AgentLaunch, LaunchError> {
-        let path = self.path.path.clone();
-        if let Some(inherited) = std::env::var_os("EI_BINARY") {
-            let inherited = inherited.to_string_lossy().into_owned();
-            if !inherited.trim().is_empty() {
-                let candidate = Path::new(inherited.trim());
-                if !is_executable(candidate) {
-                    return Err(LaunchError::ConfiguredPathUnusable(
-                        inherited.trim().to_owned(),
-                    ));
-                }
-                return self.with_interpreter(candidate.to_path_buf(), path);
-            }
-        }
-        // ei now ships as one `ei` binary; an older install may still carry the
-        // standalone `ei-agent` and speaks the same RPC protocol.
-        match find_in_path("ei", &path).or_else(|| find_in_path("ei-agent", &path)) {
-            Some(found) => self.with_interpreter(found, path),
-            None => Err(LaunchError::NotFound {
-                program: "ei".to_owned(),
-                path,
-            }),
-        }
+        self.resolve_program(AgentKind::Ei, "EI_BINARY", &["ei", "ei-agent"])
     }
 
     /// A `pi` found by name is only usable if the interpreter its shebang names is
@@ -749,6 +669,7 @@ mod tests {
         Environment {
             config: EnvironmentConfig {
                 pi_binary: pi_binary.map(str::to_owned),
+                agent_binaries: BTreeMap::new(),
                 extra_path: Vec::new(),
             },
             path: PathSnapshot {
@@ -860,6 +781,25 @@ mod tests {
             .resolve_claude()
             .expect("resolve");
         assert_eq!(resolved.program, claude);
+    }
+
+    #[test]
+    fn configured_binary_works_for_every_adapted_agent_and_beats_path() {
+        let scratch = Scratch::new("multi-agent");
+        let path = scratch.path().to_string_lossy().into_owned();
+        let on_path = scratch.write_script("codex", "echo path\n");
+        let custom = scratch.write_script("my-codex", "echo custom\n");
+
+        let mut env = environment(path, None);
+        assert_eq!(env.resolve_agent(AgentKind::Codex).expect("path").program, on_path);
+
+        env.set_configured_binary(AgentKind::Codex, Some(&custom.to_string_lossy()));
+        assert_eq!(env.configured_binary(AgentKind::Codex), Some(custom.to_string_lossy().as_ref()));
+        assert_eq!(env.resolve_agent(AgentKind::Codex).expect("custom").program, custom);
+
+        env.set_configured_binary(AgentKind::Codex, None);
+        assert_eq!(env.configured_binary(AgentKind::Codex), None);
+        assert_eq!(env.resolve_agent(AgentKind::Codex).expect("back to path").program, on_path);
     }
 
     #[test]

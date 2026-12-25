@@ -48,6 +48,7 @@ impl Harness {
         let environment = Environment::detect(EnvironmentConfig {
             pi_binary: Some(program.to_string_lossy().into_owned()),
             extra_path: Vec::new(),
+            ..Default::default()
         });
         let store = Arc::new(
             Store::open(&StoreOptions {

@@ -138,20 +138,6 @@ const highlighted = signal(0);
  * thread's own agent is passed in and never changes. */
 const scopeAgent = signal<AgentKind>("pi");
 
-/** The models the picker may show: the current agent's catalog for its rail, or
- * the starred rows from every agent's catalog for Favorites. */
-const offered = computed<CatalogModel[]>(() => {
-  const rail = railFilter() ?? scopeAgent();
-  return railModels(rail === "favorites" ? availableModels() : catalogModels(rail), rail);
-});
-
-/** The rows on screen: the offered catalog, then the search. A derived value, so
- * the list, the keyboard and the rail all follow the same rows as the search
- * changes — a press cannot aim at a row that is gone. */
-const rows = computed(() => filterModels(offered(), query()));
-/** The row the keyboard is on, kept inside the rows that are actually there. */
-const index = computed(() => Math.min(highlighted(), Math.max(rows().length - 1, 0)));
-
 /** What the picker is aimed at, and what it changes. */
 export type ModelPickerProps = {
   /** The composer's model control, which the popover is placed against. */
@@ -159,6 +145,8 @@ export type ModelPickerProps = {
   /** The agent the thread on screen runs, or the agent a draft's first prompt
    * would run. */
   agent: AgentKind | null;
+  /** The agents enabled on the active environment, in display order. */
+  enabledAgents?: () => AgentKind[];
   /** Whether a thread exists. A draft has a preferred agent but no session, so
    * its levels come from the catalog rather than from `availableThinkingLevels`. */
   hasThread: boolean;
@@ -208,6 +196,10 @@ function pickerLevels(
   return { levels: declared, note: declared.length === 0 ? "none" : null };
 }
 
+/** The rows currently offered by the active picker (updated while open so
+ * `focusModel` can place the keyboard highlight on the remembered model). */
+let currentRows: () => CatalogModel[] = () => [];
+
 /** A fresh open starts with an empty search and no rail filter, so every model the
  * agent has is reachable, and puts the cursor on the thread's own model — the one
  * the user last picked for it — rather than at the top of the list. `agent` is the
@@ -224,11 +216,56 @@ export function beginModelPicker(current: ThreadModel | null, agent: AgentKind):
  * answer; this runs again then. A model no row names leaves the cursor alone. */
 export function focusModel(model: ThreadModel | null): void {
   if (model === null) return;
-  const at = rows().findIndex((entry) => isCurrent(entry, model));
+  const at = currentRows().findIndex((entry) => isCurrent(entry, model));
   if (at >= 0) highlighted.set(at);
 }
 
 export function ModelPicker(props: ModelPickerProps) {
+  const railAgents = computed<AgentKind[]>(() => {
+    const enabled = props.enabledAgents?.() ?? AGENT_CHOICES.map((choice) => choice.id);
+    if (props.hasThread && props.agent !== null && !enabled.includes(props.agent)) {
+      return [...enabled, props.agent];
+    }
+    return enabled;
+  });
+
+  const activeRail = computed<RailKind | null>(() => {
+    const picked = railFilter();
+    if (picked === "favorites") return "favorites";
+    const allowed = railAgents();
+    if (allowed.length === 0) return null;
+    const candidate = picked ?? scopeAgent();
+    if (allowed.includes(candidate)) return candidate;
+    return allowed[0];
+  });
+
+  const offered = computed<CatalogModel[]>(() => {
+    const rail = activeRail();
+    if (rail === null) return [];
+    if (rail === "favorites") {
+      const allowed = new Set(railAgents());
+      const base = availableModels().filter((model) => allowed.has(model.agent));
+      return railModels(base, "favorites");
+    }
+    return railModels(catalogModels(rail), rail);
+  });
+
+  const rows = computed(() => filterModels(offered(), query()));
+  const index = computed(() => Math.min(highlighted(), Math.max(rows().length - 1, 0)));
+  currentRows = () => rows();
+
+  const emptyMessage = (): string => {
+    if (!props.hasThread && railAgents().length === 0) {
+      return t("model.allAgentsDisabled");
+    }
+    const rail = activeRail();
+    if (rail !== null && rail !== "favorites") {
+      const problem = catalogProblem(rail);
+      if (problem !== null) return problem;
+    }
+    return t("model.noModelsFound");
+  };
+
   /* The list is eight rows tall, so a thread's model — or a row the arrows move
    * to — has to be brought into view: opening remembers it by showing it. */
   let listRef: ScrollRef | null = null;
@@ -301,16 +338,16 @@ export function ModelPicker(props: ModelPickerProps) {
           <Rail
             sources={() => [
               { agent: "favorites" },
-              ...AGENT_CHOICES.map((choice) => ({ agent: choice.id })),
+              ...railAgents().map((agent) => ({ agent })),
             ]}
-            marked={() => railFilter() ?? scopeAgent()}
+            marked={() => activeRail() ?? "favorites"}
             onPick={(entry) => {
               if (entry === "favorites") {
                 railFilter.set(railFilter() === "favorites" ? null : "favorites");
                 highlighted.set(0);
                 return;
               }
-              railFilter.set(entry === (railFilter() ?? scopeAgent()) ? null : entry);
+              railFilter.set(entry === (activeRail() ?? scopeAgent()) ? null : entry);
               highlighted.set(0);
             }}
           />
@@ -358,7 +395,7 @@ export function ModelPicker(props: ModelPickerProps) {
             >
               <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 }}>
                 <Text style={{ color: palette.mutedForeground, fontSize: 14, textAlign: "center", numberOfLines: 3 }}>
-                  {catalogFetching() ? t("model.loadingModels") : emptyReason()}
+                  {catalogFetching() ? t("model.loadingModels") : emptyMessage()}
                 </Text>
               </View>
             </If>
@@ -871,16 +908,4 @@ function isCurrent(model: CatalogModel, current: ThreadModel | CatalogModel | nu
   /* A thread's row carries no agent — it *is* the thread's agent — while a draft's
    * remembered model does, and two agents can name the same provider and id. */
   return !("agent" in current) || current.agent === model.agent;
-}
-
-/** What an empty list means. An agent that could not answer says why; the
- * favorites rail has no agent to ask, so it falls back to the plain empty
- * reason; otherwise there is simply no row matching the search. */
-function emptyReason(): string {
-  const rail = railFilter() ?? scopeAgent();
-  if (rail !== "favorites") {
-    const problem = catalogProblem(rail);
-    if (problem !== null) return problem;
-  }
-  return t("model.noModelsFound");
 }

@@ -57,13 +57,10 @@ import {
 } from "./src/permissions";
 import {
   beginSettings,
-  notePiDraft,
-  notePiProgram,
-  notePiRefusal,
-  beginPiRead,
   settingsEnvironmentId,
   SettingsWindow,
 } from "./src/settingsWindow";
+import { enabledAgentKinds } from "./src/agentSettings";
 import { UsageDialog, closeUsage, openUsage, usageOpen } from "./src/usageDialog";
 import { thinkingLevelLabel } from "./src/modelCatalog";
 import { preferredAgent, preferredModel } from "./src/sessionPreference";
@@ -201,7 +198,10 @@ import {
   pickThinkingLevel,
   composerThinkingLevel,
   openSettings,
-  savePiProgram,
+  toggleAgentEnabled,
+  saveAgentBinaryPath,
+  clearAgentBinaryPath,
+  refreshSettingsAgents,
   cancelTitleMenu,
   openThreadMenu,
   scheduleTitleMenu,
@@ -237,7 +237,6 @@ import {
   modelControlView,
   setProjectFilterControl,
   beginSettingsRead,
-  settingsReadIsCurrent,
   invalidateSettingsReads,
 } from "./src/appModel";
 import {
@@ -390,17 +389,8 @@ function DesktopShell() {
     const environmentId = settingsEnvironmentId();
     const ready = environmentSession(environmentId)?.status === "live";
     const generation = beginSettingsRead();
-    const daemon = commandsForEnvironment(environmentId);
-    if (!opened || !ready || daemon === null) return;
-    beginPiRead();
-    void daemon.piProgram()
-      .then((program) => {
-        if (settingsReadIsCurrent(generation)) notePiProgram(program);
-      })
-      .catch((error: unknown) => {
-        if (settingsReadIsCurrent(generation))
-          notePiRefusal(error instanceof Error ? error.message : String(error));
-      });
+    if (!opened || !ready) return;
+    refreshSettingsAgents(environmentId, generation);
   });
 
   const stopClockTicker = startClockTicker();
@@ -761,11 +751,9 @@ function DesktopShell() {
         <SettingsWindow
           startupProblem={() => startupFailure()}
           onCopyDetails={copyStartupDetails}
-          onSave={savePiProgram}
-          onClear={() => {
-            notePiDraft("");
-            savePiProgram();
-          }}
+          onToggleAgent={toggleAgentEnabled}
+          onSaveAgentBinary={saveAgentBinaryPath}
+          onClearAgentBinary={clearAgentBinaryPath}
           onClose={() => {
             deletingProject.set(null);
             settingsOpen.set(false);
@@ -792,6 +780,7 @@ function DesktopShell() {
             closing={closing}
             anchor={modelControlView()}
             agent={currentShell()?.agent ?? preferredAgent(activeEnvironmentId())}
+            enabledAgents={() => enabledAgentKinds(activeEnvironmentId())}
             hasThread={currentShell() !== null}
             current={currentShell()?.model ?? preferredModel(activeEnvironmentId())}
             currentLevel={composerThinkingLevel()}

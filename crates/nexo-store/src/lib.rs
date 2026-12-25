@@ -43,9 +43,10 @@ pub use write::{Append, Appended, Claim, Source};
 
 use nexo_proto::PROTOCOL_VERSION;
 use nexo_proto::entities::{
-    IdCounters, Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, Usage,
-    UsageRecord, WorktreeSetup,
+    AgentKind, IdCounters, Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell,
+    Usage, UsageRecord, WorktreeSetup,
 };
+use std::collections::BTreeMap;
 use nexo_proto::events::ThreadEvent;
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
@@ -425,14 +426,77 @@ impl Store {
 
     /// Names (or clears) the Pi program the daemon starts.
     pub fn set_pi_program(&self, program: Option<&str>) -> Result<(), StoreError> {
-        let program = program.map(str::to_owned);
-        self.worker
-            .call(move |conn| rows::write_setting(conn, rows::PI_PROGRAM_KEY, program.as_deref()))
+        self.set_agent_binary(AgentKind::Pi, program)
     }
 
     /// The Pi program the user named, or `None` when the setting is empty.
     pub fn pi_program(&self) -> Result<Option<String>, StoreError> {
+        self.agent_binary(AgentKind::Pi)
+    }
+
+    /// Names (or clears) the binary path for one adapted agent.
+    pub fn set_agent_binary(
+        &self,
+        agent: AgentKind,
+        program: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let key = rows::agent_binary_key(agent);
+        let program = program.map(str::to_owned);
         self.worker
-            .call(|conn| read::setting(conn, rows::PI_PROGRAM_KEY))
+            .call(move |conn| rows::write_setting(conn, &key, program.as_deref()))
+    }
+
+    /// The binary path configured for one adapted agent, or `None` when unset.
+    pub fn agent_binary(&self, agent: AgentKind) -> Result<Option<String>, StoreError> {
+        let key = rows::agent_binary_key(agent);
+        self.worker.call(move |conn| read::setting(conn, &key))
+    }
+
+    /// Every configured agent binary path, keyed by `AgentKind::as_str()`.
+    pub fn all_agent_binaries(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        self.worker.call(|conn| {
+            let mut map = BTreeMap::new();
+            for agent in AgentKind::ALL {
+                let key = rows::agent_binary_key(agent);
+                if let Some(value) = read::setting(conn, &key)? {
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        map.insert(agent.as_str().to_owned(), trimmed.to_owned());
+                    }
+                }
+            }
+            Ok(map)
+        })
+    }
+
+    /// Enables or disables one adapted agent for new threads and model discovery.
+    ///
+    /// Agents default to enabled when absent, so enabling deletes the override row
+    /// and disabling writes `"false"`.
+    pub fn set_agent_enabled(&self, agent: AgentKind, enabled: bool) -> Result<(), StoreError> {
+        let key = rows::agent_enabled_key(agent);
+        let value = (!enabled).then_some("false");
+        self.worker
+            .call(move |conn| rows::write_setting(conn, &key, value))
+    }
+
+    /// Whether one adapted agent is enabled. Defaults to `true` when unset.
+    pub fn agent_enabled(&self, agent: AgentKind) -> Result<bool, StoreError> {
+        let key = rows::agent_enabled_key(agent);
+        self.worker
+            .call(move |conn| Ok(read::setting(conn, &key)?.as_deref() != Some("false")))
+    }
+
+    /// Every adapted agent's enabled state, keyed by `AgentKind::as_str()`.
+    pub fn all_agent_enabled(&self) -> Result<BTreeMap<String, bool>, StoreError> {
+        self.worker.call(|conn| {
+            let mut map = BTreeMap::new();
+            for agent in AgentKind::ALL {
+                let key = rows::agent_enabled_key(agent);
+                let enabled = read::setting(conn, &key)?.as_deref() != Some("false");
+                map.insert(agent.as_str().to_owned(), enabled);
+            }
+            Ok(map)
+        })
     }
 }

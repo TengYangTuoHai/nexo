@@ -6,10 +6,10 @@
  * Pi's catalog: the window reads these signals and the app's daemon calls write
  * them. A separate `<Window>` renders its own reactive root, so a value handed to
  * it as a prop would be the one it opened with; reading module signals keeps the
- * panel live after the daemon answers. The setting itself stays the daemon's
- * (`environment.piProgram` reads it, `environment.setPiProgram` writes it); what
- * is kept here is its answer, plus the text being typed, which is this window's
- * business.
+ * panel live after the daemon answers. The agent settings stay the daemon's
+ * (`environment.agents` reads them, `environment.setAgent` writes them); what is
+ * kept here is its answer, plus the binary-path drafts being typed, which are
+ * this window's business.
  */
 
 import { appInfo, effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
@@ -32,16 +32,23 @@ import {
   tip,
 } from "./ui";
 import { THEME_APPEARANCES, palette, setThemeAppearance, themeAppearance, withAlpha } from "./theme";
+import { EASE, MOTION, SCALE, duration } from "./motion";
 import { LANGUAGE_CHOICES, appLanguage, languageName, setAppLanguage } from "./i18n";
 import { TEXT_SCALE_CHOICES, appTextScale, setAppTextScale } from "./textScale";
 import brainIcon from "../assets/icons/brain.svg";
+import chevronRightIcon from "../assets/icons/chevron-right.svg";
+import circleAlertIcon from "../assets/icons/circle-alert.svg";
 import folderIcon from "../assets/icons/folder.svg";
 import infoIcon from "../assets/icons/info.svg";
 import monitorIcon from "../assets/icons/monitor.svg";
 import serverIcon from "../assets/icons/server.svg";
 import settingsIcon from "../assets/icons/settings.svg";
+import terminalIcon from "../assets/icons/terminal.svg";
+import undo2Icon from "../assets/icons/undo-2.svg";
 import nexoIcon from "../assets/nexo-icon.png";
-import type { PiProgram } from "./protocol";
+import { AGENT_CHOICES, agentMark, agentName } from "./agents";
+import { AGENT_DEFAULT_BINARY } from "./agentSettings";
+import type { AgentConfig, AgentKind, AgentSettings } from "./protocol";
 import type { StartupProblem } from "./startupProblem";
 import { projectMark } from "./projectIdentity";
 import {
@@ -104,15 +111,18 @@ export function settingsEnvironmentId(): EnvironmentId {
   return settingsEnvironment();
 }
 
-/** The daemon's answer, or null while it has not been read. */
-const program = signal<PiProgram | null>(null);
-/** The text in the field: what is being typed, and what a Save sends. */
-const draft = signal("");
-/** A write is in flight, so the buttons cannot be pressed twice. */
-const saving = signal(false);
-/** The daemon's last refusal, kept until the draft changes so it can be read while
- * the path that caused it is being fixed. */
-const refusal = signal<string | null>(null);
+/** The daemon's latest multi-agent settings snapshot, or null while loading. */
+const agentsSnapshot = signal<AgentSettings | null>(null);
+/** Whether the selected remote daemon is too old to expose `environment.agents`. */
+const agentsUnsupported = signal(false);
+/** A top-level error while reading `environment.agents`. */
+const agentsLoadError = signal<string | null>(null);
+/** Per-agent binary path drafts being typed in the fields. */
+const binaryDrafts = signal<Partial<Record<AgentKind, string>>>({});
+/** Per-agent write-in-flight flags, so one agent's toggle/save never locks the rest. */
+const savingAgents = signal<Partial<Record<AgentKind, boolean>>>({});
+/** Per-agent refusal messages from `environment.setAgent`, cleared when edited. */
+const agentRefusals = signal<Partial<Record<AgentKind, string>>>({});
 /** The system's launch-at-login state, as `Application` last read it: `null`
  * while the read is in flight, so the switch shows no guess of its own. */
 const launchAtLogin = signal<boolean | null>(null);
@@ -169,14 +179,14 @@ function errorCode(failure: unknown): string {
   return typeof code === "string" ? code : "";
 }
 
-/** What the field holds, for the caller that is about to send it. */
-export function piDraft(): string {
-  return draft();
+/** What one agent's binary-path field currently holds. */
+export function agentBinaryDraft(agent: AgentKind): string {
+  return binaryDrafts()[agent] ?? "";
 }
 
-/** Whether a write is already going, for a caller that must not start a second. */
-export function piSaving(): boolean {
-  return saving();
+/** Whether a write is already in flight for `agent`. */
+export function agentSaving(agent: AgentKind): boolean {
+  return savingAgents()[agent] === true;
 }
 
 /** Clears the window's daemon answer for a fresh open, so it cannot show the
@@ -184,47 +194,82 @@ export function piSaving(): boolean {
  * the window's own state and starts at General with every mount. */
 export function beginSettings(environmentId?: EnvironmentId): void {
   if (environmentId !== undefined) settingsEnvironment.set(environmentId);
-  beginPiRead();
+  beginAgentsRead();
   readLaunchAtLogin();
 }
 
-/** Clears the previous read while the new one is in flight. The environment the
- * page is scoped to is the caller's choice, not something a read resets. */
-export function beginPiRead(): void {
-  program.set(null);
-  draft.set("");
-  saving.set(false);
-  refusal.set(null);
+/** Clears the previous agent settings read while a new one is in flight. */
+export function beginAgentsRead(): void {
+  agentsSnapshot.set(null);
+  agentsUnsupported.set(false);
+  agentsLoadError.set(null);
+  binaryDrafts.set({});
+  savingAgents.set({});
+  agentRefusals.set({});
 }
 
-/** Records what the daemon says it starts. The field follows the setting, not the
- * other way round: this is the answer, and the field is the draft. */
-export function notePiProgram(answer: PiProgram): void {
-  program.set(answer);
-  draft.set(answer.configured ?? "");
+/** Records what the daemon says for every adapted agent. On an initial read
+ * (`syncAgent === undefined`), every input follows the daemon's stored path; on
+ * a single-agent update, only that agent's field is synced so unsaved edits in
+ * other agents' fields are preserved. */
+export function noteSettingsAgents(snapshot: AgentSettings, syncAgent?: AgentKind): void {
+  agentsSnapshot.set(snapshot);
+  agentsUnsupported.set(false);
+  agentsLoadError.set(null);
+  if (syncAgent === undefined) {
+    const nextDrafts: Partial<Record<AgentKind, string>> = {};
+    for (const entry of snapshot.agents) {
+      nextDrafts[entry.agent] = entry.binaryPath ?? "";
+    }
+    binaryDrafts.set(nextDrafts);
+  } else {
+    const entry = snapshot.agents.find((item) => item.agent === syncAgent);
+    if (entry !== undefined) {
+      binaryDrafts.set({ ...binaryDrafts(), [syncAgent]: entry.binaryPath ?? "" });
+    }
+  }
 }
 
-/** The text typed into the field, which retires the refusal it is fixing. */
-export function notePiDraft(value: string): void {
-  draft.set(value);
-  refusal.set(null);
+/** Records that the selected remote daemon does not implement `environment.agents`. */
+export function noteAgentsUnsupported(unsupported: boolean): void {
+  agentsUnsupported.set(unsupported);
 }
 
-/** A write has started or finished. */
-export function notePiSaving(active: boolean): void {
-  saving.set(active);
+/** Records a read failure for `environment.agents`. */
+export function noteAgentsLoadError(message: string | null): void {
+  agentsLoadError.set(message);
 }
 
-/** The daemon's reason for refusing a write, or null once it has been fixed. */
-export function notePiRefusal(message: string | null): void {
-  refusal.set(message);
+/** Updates one agent's binary-path draft and retires its previous refusal. */
+export function noteAgentBinaryDraft(agent: AgentKind, value: string): void {
+  binaryDrafts.set({ ...binaryDrafts(), [agent]: value });
+  const currentRefusals = agentRefusals();
+  if (agent in currentRefusals) {
+    const next = { ...currentRefusals };
+    delete next[agent];
+    agentRefusals.set(next);
+  }
+}
+
+/** Marks one agent's write as in flight or settled. */
+export function noteAgentSaving(agent: AgentKind, active: boolean): void {
+  savingAgents.set({ ...savingAgents(), [agent]: active });
+}
+
+/** Records or clears the daemon's refusal for one agent's write. */
+export function noteAgentRefusal(agent: AgentKind, message: string | null): void {
+  const next = { ...agentRefusals() };
+  if (message === null) delete next[agent];
+  else next[agent] = message;
+  agentRefusals.set(next);
 }
 
 export type SettingsWindowProps = {
   startupProblem: () => StartupProblem | null;
   onCopyDetails: () => void;
-  onSave: () => void;
-  onClear: () => void;
+  onToggleAgent: (agent: AgentKind, enabled: boolean) => void;
+  onSaveAgentBinary: (agent: AgentKind) => void;
+  onClearAgentBinary: (agent: AgentKind) => void;
   onClose: () => void;
   /** Every project the window knows, in the order the list draws it: local first,
    * then the environments in their session order. */
@@ -262,8 +307,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
       <SettingsWindowBody
         startupProblem={props.startupProblem}
         onCopyDetails={props.onCopyDetails}
-        onSave={props.onSave}
-        onClear={props.onClear}
+        onToggleAgent={props.onToggleAgent}
+        onSaveAgentBinary={props.onSaveAgentBinary}
+        onClearAgentBinary={props.onClearAgentBinary}
         onClose={props.onClose}
         projects={props.projects}
         implicit={props.implicit}
@@ -289,6 +335,8 @@ function SettingsWindowBody(props: SettingsWindowProps) {
   const section = signal<SettingsSectionId>("general");
   /* Selected host in the SSH config picker before pressing Add. */
   const selectedSshHost = signal<string | null>(null);
+  /* Which agent row currently has its inline binary-path drawer expanded. */
+  const expandedAgent = signal<AgentKind | null>(null);
 
   /* The remote environment list is native state, so it is read when its page is
    * opened rather than kept for the window's life: another window, or an ssh config
@@ -300,9 +348,6 @@ function SettingsWindowBody(props: SettingsWindowProps) {
     }
   });
 
-  const configured = () => program()?.configured ?? "";
-  const canSave = () => program() !== null && !saving() && draft().trim() !== configured();
-  const canClear = () => program() !== null && !saving() && configured() !== "";
   const selectedEnvironment = () =>
     environmentSessions().find((session) => session.id === settingsEnvironment()) ?? null;
   const ready = () => selectedEnvironment()?.status === "live";
@@ -823,71 +868,120 @@ function SettingsWindowBody(props: SettingsWindowProps) {
           </If>
 
           <If when={section() === "agents"}>
-            <SettingsSection testID="settings-agents">
-              <If when={environmentSessions().length > 1}>
-                <SettingsRow
-                  first
-                  title={t("settings.pi.environment")}
-                  description={t("settings.pi.environmentDescription")}
-                  control={
-                    <Select
-                      testID="settings-pi-environment-select"
-                      accessibilityLabel={t("settings.pi.environment")}
-                      value={settingsEnvironment()}
-                      items={environmentSessions().map((s) => ({
-                        value: s.id,
-                        title: s.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : s.label,
-                      }))}
-                      onChange={(v) => {
-                        if (v !== null) settingsEnvironment.set(v);
-                      }}
-                    />
-                  }
-                />
-              </If>
-              <SettingsRow
-                first={environmentSessions().length <= 1}
-                title={t("settings.pi.program")}
-                description={t("settings.pi.programDescription")}
+            <View testID="settings-agents" style={{ gap: 12 }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  paddingHorizontal: 2,
+                }}
               >
-                <View style={{ gap: 8 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <SettingsField
-                      testID="pi-program-input"
-                      value={draft()}
-                      placeholder={t("settings.pi.programPlaceholder")}
-                      disabled={!ready()}
-                      monospace
-                      style={{ flex: 1, minWidth: 0 }}
-                      onChange={(v) => notePiDraft(v)}
-                    />
-                    <SettingsButton
-                      testID="settings-save"
-                      label={t("settings.pi.save")}
-                      primary
-                      enabled={canSave()}
-                      onPress={props.onSave}
-                    />
-                    <SettingsButton
-                      testID="settings-clear"
-                      label={t("settings.pi.usePath")}
-                      enabled={canClear()}
-                      onPress={props.onClear}
-                    />
-                  </View>
-                  <If when={refusal() !== null}>
-                    <Text testID="settings-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
-                      {refusal() ?? ""}
-                    </Text>
-                  </If>
-                  <If when={!ready()}>
-                    <Text testID="settings-unavailable" style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>
-                      {t("settings.pi.unavailable")}
-                    </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}>
+                  <Text
+                    testID="settings-agents-summary"
+                    style={{
+                      color: palette.foreground,
+                      fontSize: 12,
+                      fontWeight: "600",
+                      fontVariant: ["tabular-nums"],
+                    }}
+                  >
+                    {t("settings.agentsPage.enabledCount", {
+                      enabled:
+                        agentsSnapshot()?.agents.filter((entry) => entry.enabled).length
+                        ?? AGENT_CHOICES.length,
+                      total: AGENT_CHOICES.length,
+                    })}
+                  </Text>
+                  <If when={agentsSnapshot() !== null}>
+                    <View
+                      testID="settings-agents-path-source"
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: palette.border,
+                        backgroundColor: palette.card,
+                        paddingHorizontal: 7,
+                        paddingVertical: 2.5,
+                      }}
+                    >
+                      <Icon src={terminalIcon} size={11} tint={palette.mutedForeground} />
+                      <Text style={{ color: palette.mutedForeground, fontSize: 11, fontWeight: "500" }}>
+                        {agentsSnapshot()?.pathSource === "loginShell"
+                          ? t("settings.agentsPage.pathSourceShortLoginShell")
+                          : t("settings.agentsPage.pathSourceShortInherited")}
+                      </Text>
+                    </View>
                   </If>
                 </View>
-              </SettingsRow>
-            </SettingsSection>
+                <If when={environmentSessions().length > 1}>
+                  <Select
+                    testID="settings-agent-environment-select"
+                    accessibilityLabel={t("settings.agentsPage.environment")}
+                    value={settingsEnvironment()}
+                    items={environmentSessions().map((s) => ({
+                      value: s.id,
+                      title: s.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : s.label,
+                    }))}
+                    onChange={(v) => {
+                      if (v !== null) {
+                        expandedAgent.set(null);
+                        settingsEnvironment.set(v);
+                      }
+                    }}
+                  />
+                </If>
+              </View>
+
+              <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 2 }}>
+                {t("settings.agentsPage.description")}
+              </Text>
+
+              <If when={!ready()}>
+                <Text testID="settings-unavailable" style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 2 }}>
+                  {t("settings.agentsPage.unavailable")}
+                </Text>
+              </If>
+
+              <If when={ready() && agentsUnsupported()}>
+                <Text testID="settings-agents-unsupported" style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 2 }}>
+                  {t("settings.agentsPage.unsupportedDaemon")}
+                </Text>
+              </If>
+
+              <If when={ready() && agentsLoadError() !== null}>
+                <Text testID="settings-agents-load-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 2 }}>
+                  {agentsLoadError() ?? ""}
+                </Text>
+              </If>
+
+              <SettingsSection testID="settings-agents-list">
+                <Each of={AGENT_CHOICES} key={(choice) => choice.id}>
+                  {(item, idx) => {
+                    const agent = item().id;
+                    return (
+                      <AgentSettingsRow
+                        agent={agent}
+                        first={idx() === 0}
+                        ready={ready}
+                        expanded={() => expandedAgent() === agent}
+                        onToggleExpand={() =>
+                          expandedAgent.set(expandedAgent() === agent ? null : agent)
+                        }
+                        onToggle={(enabled) => props.onToggleAgent(agent, enabled)}
+                        onSaveBinary={() => props.onSaveAgentBinary(agent)}
+                        onClearBinary={() => props.onClearAgentBinary(agent)}
+                      />
+                    );
+                  }}
+                </Each>
+              </SettingsSection>
+            </View>
           </If>
 
           <If when={section() === "about"}>
@@ -1081,6 +1175,407 @@ function hostDetail(host: SshHost): string {
     return `${host.user === "" ? "" : `${host.user}@`}${host.hostname}`;
   }
   return host.aliases.length > 0 ? t("settings.env.also", { aliases: host.aliases.join(", ") }) : "";
+}
+
+/** One collapsible provider row inside the unified Agents surface: compact by
+ * default so all adapted agents are visible at a glance, expanding an indented
+ * recessed binary-path drawer on click. */
+function AgentSettingsRow(props: {
+  agent: AgentKind;
+  first: boolean;
+  ready: () => boolean;
+  expanded: () => boolean;
+  onToggleExpand: () => void;
+  onToggle: (enabled: boolean) => void;
+  onSaveBinary: () => void;
+  onClearBinary: () => void;
+}) {
+  const mark = agentMark(props.agent);
+  const config = (): AgentConfig | null =>
+    agentsSnapshot()?.agents.find((entry) => entry.agent === props.agent) ?? null;
+  const enabled = () => config()?.enabled ?? true;
+  const configured = () => config()?.binaryPath ?? "";
+  const resolved = () => config()?.resolved ?? null;
+  const problem = () => config()?.problem ?? null;
+  const draft = () => binaryDrafts()[props.agent] ?? "";
+  const saving = () => savingAgents()[props.agent] === true;
+  const refusal = () => agentRefusals()[props.agent] ?? null;
+  const loading = () => props.ready() && config() === null && !agentsUnsupported() && agentsLoadError() === null;
+  const interactive = () => props.ready() && config() !== null && !saving() && !agentsUnsupported();
+  const canSave = () => interactive() && draft().trim() !== configured();
+  const canClear = () => interactive() && configured() !== "";
+  const isOpen = () => props.expanded() && !agentsUnsupported();
+
+  const statusKind = (): "loading" | "disabled" | "ready" | "missing" => {
+    if (loading()) return "loading";
+    if (!enabled()) return "disabled";
+    return resolved() !== null ? "ready" : "missing";
+  };
+
+  const badgeLabel = () => {
+    const kind = statusKind();
+    if (kind === "loading") return t("settings.agentsPage.statusLoading");
+    if (kind === "disabled") return t("settings.agentsPage.statusDisabled");
+    if (kind === "ready") return t("settings.agentsPage.statusReady");
+    return t("settings.agentsPage.statusMissing");
+  };
+  const badgeBg = () => {
+    const kind = statusKind();
+    if (kind === "ready") return withAlpha(palette.success, 0.12);
+    if (kind === "missing") return withAlpha(palette.warning, 0.14);
+    return palette.muted;
+  };
+  const badgeBorder = () => {
+    const kind = statusKind();
+    if (kind === "ready") return withAlpha(palette.success, 0.28);
+    if (kind === "missing") return withAlpha(palette.warning, 0.32);
+    return palette.border;
+  };
+  const badgeDot = () => {
+    const kind = statusKind();
+    if (kind === "ready") return palette.success;
+    if (kind === "missing") return palette.warning;
+    return palette.secondaryLabel;
+  };
+  const badgeText = () => {
+    const kind = statusKind();
+    if (kind === "ready" || kind === "missing") return palette.foreground;
+    return palette.mutedForeground;
+  };
+
+  const subtitlePath = () => (!loading() && enabled() ? resolved() : null);
+  const showMissingHint = () => !loading() && enabled() && config() !== null && resolved() === null;
+
+  return (
+    <View
+      testID={`settings-agent-${props.agent}`}
+      style={{
+        borderTopWidth: props.first ? 0 : 1,
+        borderTopColor: palette.border,
+      }}
+    >
+      <View
+        hoverStyle={{
+          backgroundColor: isOpen()
+            ? withAlpha(palette.primary, 0.05)
+            : withAlpha(palette.foreground, 0.025),
+        }}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          paddingHorizontal: 14,
+          paddingVertical: 10,
+          gap: 10,
+          backgroundColor: isOpen() ? withAlpha(palette.primary, 0.035) : "transparent",
+          transitionProperty: "background-color",
+          transitionDuration: duration(MOTION.instant),
+          transitionTimingFunction: EASE.out,
+        }}
+      >
+        {/* Main clickable area expands/collapses the inline binary-path drawer */}
+        <View
+          testID={`settings-agent-row-${props.agent}`}
+          role="button"
+          accessibilityLabel={t("settings.agentsPage.configure", { name: agentName(props.agent) })}
+          accessibilityState={{ expanded: isOpen() }}
+          onPress={props.onToggleExpand}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 12,
+            cursor: "pointer",
+          }}
+        >
+          <View
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: palette.muted,
+              boxShadow: [{ x: 0, y: 1, blur: 2, color: withAlpha(palette.shadow, 0.25) }],
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+              opacity: enabled() ? 1 : 0.42,
+            }}
+          >
+            <Icon src={mark.src} size={16} tint={mark.tint} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Text
+                style={{
+                  color: enabled() ? palette.foreground : palette.mutedForeground,
+                  fontSize: 13.5,
+                  fontWeight: "600",
+                  letterSpacing: -0.15,
+                  numberOfLines: 1,
+                }}
+              >
+                {agentName(props.agent)}
+              </Text>
+              <If when={configured() !== ""}>
+                <View
+                  testID={`settings-agent-custom-${props.agent}`}
+                  style={{
+                    borderRadius: 5,
+                    backgroundColor: withAlpha(palette.primary, 0.12),
+                    paddingHorizontal: 5.5,
+                    paddingVertical: 1,
+                    flexShrink: 0,
+                  }}
+                >
+                  <Text style={{ color: palette.primary, fontSize: 10, fontWeight: "600" }}>
+                    {t("settings.agentsPage.customPathActive")}
+                  </Text>
+                </View>
+              </If>
+            </View>
+            <If when={subtitlePath() !== null}>
+              <Text
+                tooltip={tip(subtitlePath() ?? "")}
+                style={{
+                  color: palette.mutedForeground,
+                  fontSize: 11.5,
+                  lineHeight: 15,
+                  fontFamily: "monospace",
+                  numberOfLines: 1,
+                  textOverflow: "ellipsis-middle",
+                }}
+              >
+                {subtitlePath() ?? ""}
+              </Text>
+            </If>
+            <If when={showMissingHint()}>
+              <Text
+                style={{
+                  color: palette.warning,
+                  fontSize: 11.5,
+                  lineHeight: 15,
+                  numberOfLines: 1,
+                }}
+              >
+                {t("settings.agentsPage.missingHint")}
+              </Text>
+            </If>
+          </View>
+
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              flexShrink: 0,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: badgeBorder(),
+              backgroundColor: badgeBg(),
+              paddingHorizontal: 8,
+              paddingVertical: 2.5,
+            }}
+          >
+            <View
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: badgeDot(),
+              }}
+            />
+            <Text
+              testID={`settings-agent-status-${props.agent}`}
+              style={{ color: badgeText(), fontSize: 11, fontWeight: "500" }}
+            >
+              {badgeLabel()}
+            </Text>
+          </View>
+        </View>
+
+        {/* Independent trailing controls: Switch + rotating disclosure chevron */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <SettingsSwitch
+            testID={`settings-agent-toggle-${props.agent}`}
+            accessibilityLabel={t("settings.agentsPage.toggleLabel", { name: agentName(props.agent) })}
+            checked={enabled()}
+            disabled={!interactive()}
+            onChange={(checked) => props.onToggle(checked)}
+          />
+          <View
+            testID={`settings-agent-expand-${props.agent}`}
+            role="button"
+            accessibilityLabel={t("settings.agentsPage.configure", { name: agentName(props.agent) })}
+            accessibilityState={{ expanded: isOpen() }}
+            onPress={props.onToggleExpand}
+            hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+            activeStyle={{ transform: `scale(${SCALE.press})` }}
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 6,
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+              transitionProperty: "background-color, transform",
+              transitionDuration: duration(MOTION.instant),
+              transitionTimingFunction: EASE.settle,
+            }}
+          >
+            <View
+              style={{
+                transform: isOpen() ? "rotate(90deg)" : "rotate(0deg)",
+                transitionProperty: "transform",
+                transitionDuration: duration(MOTION.instant),
+                transitionTimingFunction: EASE.inOut,
+              }}
+            >
+              <Icon
+                src={chevronRightIcon}
+                size={13}
+                tint={isOpen() ? palette.foreground : palette.iconMuted}
+              />
+            </View>
+          </View>
+        </View>
+      </View>
+
+      {/* Indented recessed drawer aligned under the agent name */}
+      <If when={isOpen()}>
+        <View
+          testID={`settings-agent-body-${props.agent}`}
+          style={{
+            backgroundColor: palette.codeBackground,
+            borderTopWidth: 1,
+            borderTopColor: palette.border,
+            paddingLeft: 58,
+            paddingRight: 14,
+            paddingVertical: 11,
+            gap: 8,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Icon src={terminalIcon} size={12} tint={palette.mutedForeground} />
+              <Text style={{ color: palette.foreground, fontSize: 11.5, fontWeight: "600" }}>
+                {t("settings.agentsPage.binaryPath")}
+              </Text>
+            </View>
+            <If
+              when={configured() !== ""}
+              else={
+                <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>
+                  {t("settings.agentsPage.autoDetected")}
+                </Text>
+              }
+            >
+              <View
+                testID={`settings-agent-clear-${props.agent}`}
+                role="button"
+                accessibilityLabel={t("settings.agentsPage.usePath")}
+                disabled={!canClear()}
+                onPress={props.onClearBinary}
+                hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+                activeStyle={{ transform: `scale(${SCALE.press})` }}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  borderRadius: 6,
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  opacity: canClear() ? 1 : 0.45,
+                  cursor: canClear() ? "pointer" : "default",
+                  transitionProperty: "background-color, transform",
+                  transitionDuration: duration(MOTION.instant),
+                  transitionTimingFunction: EASE.settle,
+                }}
+              >
+                <Icon src={undo2Icon} size={11} tint={palette.foreground} />
+                <Text style={{ color: palette.foreground, fontSize: 11, fontWeight: "500" }}>
+                  {t("settings.agentsPage.usePath")}
+                </Text>
+              </View>
+            </If>
+          </View>
+
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <SettingsField
+              testID={`settings-agent-input-${props.agent}`}
+              value={draft()}
+              placeholder={t("settings.agentsPage.binaryPlaceholder", { name: AGENT_DEFAULT_BINARY[props.agent] })}
+              disabled={!interactive()}
+              monospace
+              style={{ flex: 1, minWidth: 0, backgroundColor: palette.card }}
+              onChange={(value) => noteAgentBinaryDraft(props.agent, value)}
+            />
+            <SettingsButton
+              testID={`settings-agent-save-${props.agent}`}
+              label={t("settings.agentsPage.save")}
+              primary
+              enabled={canSave()}
+              onPress={props.onSaveBinary}
+            />
+          </View>
+
+          <If when={refusal() !== null}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: 7,
+                borderRadius: 7,
+                backgroundColor: palette.errorSurface,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+              }}
+            >
+              <Icon src={circleAlertIcon} size={13} tint={palette.errorForeground} style={{ marginTop: 1.5, flexShrink: 0 }} />
+              <Text
+                testID={`settings-agent-error-${props.agent}`}
+                style={{ flex: 1, color: palette.errorForeground, fontSize: 11.5, lineHeight: 16 }}
+              >
+                {refusal() ?? ""}
+              </Text>
+            </View>
+          </If>
+
+          <If when={refusal() === null && config() !== null && resolved() !== null}>
+            <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
+              <Text style={{ color: palette.mutedForeground, fontSize: 11, flexShrink: 0 }}>
+                {t("settings.agentsPage.resolvedLabel")}
+              </Text>
+              <Text
+                style={{
+                  color: palette.secondaryLabel,
+                  fontSize: 11,
+                  fontFamily: "monospace",
+                  flex: 1,
+                  minWidth: 0,
+                }}
+              >
+                {resolved() ?? ""}
+              </Text>
+            </View>
+          </If>
+
+          <If when={refusal() === null && config() !== null && resolved() === null && problem() !== null}>
+            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+              <Icon src={circleAlertIcon} size={12} tint={palette.warning} style={{ marginTop: 2, flexShrink: 0 }} />
+              <Text
+                testID={`settings-agent-problem-${props.agent}`}
+                style={{ flex: 1, color: palette.mutedForeground, fontSize: 11.5, lineHeight: 16 }}
+              >
+                {problem() ?? ""}
+              </Text>
+            </View>
+          </If>
+        </View>
+      </If>
+    </View>
+  );
 }
 
 function ProjectsSection(props: {

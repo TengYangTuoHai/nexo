@@ -85,6 +85,7 @@ impl Harness {
         let mut environment = Environment::detect(EnvironmentConfig {
             pi_binary: Some(program.to_string_lossy().into_owned()),
             extra_path: Vec::new(),
+            ..Default::default()
         });
         environment.use_cached_path("/bin:/usr/bin".to_owned(), PathSource::Inherited);
         let store = Arc::new(

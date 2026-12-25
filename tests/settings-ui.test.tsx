@@ -49,7 +49,7 @@ test("the settings window opens on General with sidebar navigation and dropdown 
   expect(app.shows("id:settings-theme-select")).toBe(true);
   expect(app.shows("id:settings-text-scale-select")).toBe(true);
   expect(app.shows("id:settings-language-select")).toBe(true);
-  expect(app.shows("id:pi-program-input")).toBe(false);
+  expect(app.shows("id:settings-agent-pi")).toBe(false);
 
   // Switch explicitly to Light so light-mode screenshots stay deterministic regardless
   // of the host machine's current macOS appearance.
@@ -76,7 +76,7 @@ test("the settings window opens on General with sidebar navigation and dropdown 
   await app.wait(200);
   expect(app.shows("id:settings-environments")).toBe(true);
   expect(app.shows("id:settings-connection")).toBe(true);
-  expect(app.shows("id:pi-program-input")).toBe(false);
+  expect(app.shows("id:settings-agent-pi")).toBe(false);
   await app.window("settings").screenshot("shots/settings-win-environments-light.png");
 
   await app.press("id:settings-nav-projects");
@@ -84,11 +84,40 @@ test("the settings window opens on General with sidebar navigation and dropdown 
   expect(app.shows("id:settings-projects")).toBe(true);
   await app.window("settings").screenshot("shots/settings-win-projects-light.png");
 
-  // The Agents page carries the one setting Nexo has: the Pi program.
+  // The Agents page lists all 7 adapted agents compactly inside one grouped list;
+  // clicking a row expands its inline binary-path drawer.
   await app.press("id:settings-nav-agents");
-  await app.wait(200);
-  expect(app.shows("id:pi-program-input")).toBe(true);
+  await app.wait(250);
+  for (const agent of ["pi", "ei", "dsh", "codex", "claude", "omp", "agy"]) {
+    expect(app.shows(`id:settings-agent-${agent}`)).toBe(true);
+    expect(app.shows(`id:settings-agent-toggle-${agent}`)).toBe(true);
+  }
+  expect(app.shows("id:settings-agent-input-pi")).toBe(false);
   await app.window("settings").screenshot("shots/settings-win-agents-light.png");
+
+  // Expand DeepSeek Harness in light mode so we inspect the indented drawer too.
+  await app.press("id:settings-agent-row-dsh");
+  await app.wait(200);
+  expect(app.shows("id:settings-agent-input-dsh")).toBe(true);
+  await app.window("settings").screenshot("shots/settings-win-agents-expanded-light.png");
+
+  // Capture Agents in dark mode (collapsed + expanded) so both appearances are verified.
+  await app.press("id:settings-nav-general");
+  await app.wait(150);
+  await app.press("id:settings-theme-select-trigger");
+  await app.wait(200);
+  await app.press("Dark");
+  await app.wait(250);
+  await app.press("id:settings-nav-agents");
+  await app.wait(250);
+  await app.window("settings").screenshot("shots/settings-win-agents-dark.png");
+
+  await app.press("id:settings-nav-general");
+  await app.wait(150);
+  await app.press("id:settings-theme-select-trigger");
+  await app.wait(200);
+  await app.press("Light");
+  await app.wait(250);
 
   await app.press("id:settings-nav-about");
   await app.wait(200);
@@ -116,77 +145,89 @@ test("the settings window opens on General with sidebar navigation and dropdown 
 
 test("a path the daemon refuses is reported and not remembered", async () => {
   const app = await launchAgents();
-  const before = app.value("id:pi-program-input") ?? "";
+  await app.press("id:settings-agent-row-pi");
+  await app.wait(200);
+  const before = app.value("id:settings-agent-input-pi") ?? "";
 
-  await app.type("id:pi-program-input", "/definitely/not/a/pi");
+  await app.type("id:settings-agent-input-pi", "/definitely/not/a/pi");
   await app.wait(150);
-  // The field's text is a draft, not the answer: the row below still names whatever
-  // the daemon would really exec.
-  expect(app.value("id:pi-program-input")).toBe(`${before}/definitely/not/a/pi`);
-  expect(app.shows("id:settings-save")).toBe(true);
+  expect(app.value("id:settings-agent-input-pi")).toBe(`${before}/definitely/not/a/pi`);
+  expect(app.shows("id:settings-agent-save-pi")).toBe(true);
 
   const aimed = `${before}/definitely/not/a/pi`;
-  await app.press("id:settings-save");
+  await app.press("id:settings-agent-save-pi");
   await app.wait(600);
   expect(app.shows("id:settings-window")).toBe(true);
-  expect(app.shows("id:settings-error")).toBe(true);
+  expect(app.shows("id:settings-agent-error-pi")).toBe(true);
   expect(app.texts()).toContain(`there is no executable file at ${aimed}`);
   await app.window("settings").screenshot("shots/settings-4-refused.png");
 
-  // And the setting is untouched: the dialog's answer is still the daemon's, so a
-  // refused write cannot leave a window pointing at a program that does not exist.
-  expect(app.value("id:pi-program-input")).toBe(aimed);
+  expect(app.value("id:settings-agent-input-pi")).toBe(aimed);
 
   // Typing again clears the refusal, so the message cannot outlive the mistake.
-  await app.type("id:pi-program-input", " ");
+  await app.type("id:settings-agent-input-pi", " ");
   await app.wait(200);
-  expect(app.shows("id:settings-error")).toBe(false);
+  expect(app.shows("id:settings-agent-error-pi")).toBe(false);
 });
 
-test("a path the daemon accepts becomes what it says it starts", async () => {
+test("enabling, disabling, and configuring binary paths work across adapted agents", async () => {
   const app = await launchAgents();
 
-  // This test writes the daemon's real setting, so it must leave the setting as
-  // it found it even when an assertion fails midway: a half-finished run that
-  // leaves the Pi program pointing at `/bin/ls` breaks every thread the user
-  // starts next.
-  const original = app.value("id:pi-program-input") ?? "";
+  // Disable ei: its status badge switches to Disabled, the enabled count updates,
+  // and ei disappears from the draft model picker rail.
+  await app.press("id:settings-agent-toggle-ei");
+  await app.wait(400);
+  expect(app.texts("id:settings-agent-status-ei")).toContain("Disabled");
+  expect(app.texts("id:settings-agents-summary")).toContain("6 of 7 enabled");
+  await app.window("settings").screenshot("shots/settings-agents-disabled.png");
+
+  // Open the model picker on the main window: ei should not be in the rail.
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.wait(250);
+  expect(app.shows("id:model-source-pi")).toBe(true);
+  expect(app.shows("id:model-source-ei")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.wait(200);
+
+  // Re-enable ei: summary returns to 7 of 7 enabled.
+  await app.press("id:settings-agent-toggle-ei");
+  await app.wait(400);
+  expect(app.texts("id:settings-agents-summary")).toContain("7 of 7 enabled");
+
+  // Expand DeepSeek Harness and configure + clear a custom binary path.
+  await app.press("id:settings-agent-row-dsh");
+  await app.wait(200);
+  const original = app.value("id:settings-agent-input-dsh") ?? "";
   try {
-    // Start from an empty field: the dialog pre-fills the daemon's configured
-    // value, and typing onto it would append, not replace. "Use PATH" clears
-    // the setting, which empties the field.
     if (original !== "") {
-      await app.press("id:settings-clear");
+      await app.press("id:settings-agent-clear-dsh");
       await app.wait(300);
     }
-    // Any executable will do: the point is that the dialog's answer follows the
-    // daemon, not the field. `/bin/ls` is an executable file on every host this runs on.
-    await app.type("id:pi-program-input", "/bin/ls");
+    await app.type("id:settings-agent-input-dsh", "/bin/ls");
     await app.wait(150);
-    await app.press("id:settings-save");
+    await app.press("id:settings-agent-save-dsh");
     await app.wait(600);
 
-    // The setting took.
-    expect(app.value("id:pi-program-input")).toBe("/bin/ls");
+    expect(app.value("id:settings-agent-input-dsh")).toBe("/bin/ls");
+    expect(app.shows("id:settings-agent-custom-dsh")).toBe(true);
+    expect(app.shows("id:settings-agent-clear-dsh")).toBe(true);
     await app.window("settings").screenshot("shots/settings-5-set.png");
 
-    // Clearing it returns the dialog to the PATH search, which is the same as never
-    // having set anything.
-    await app.press("id:settings-clear");
+    await app.press("id:settings-agent-clear-dsh");
     await app.wait(600);
-    expect(app.value("id:pi-program-input")).toBe("");
+    expect(app.value("id:settings-agent-input-dsh")).toBe("");
+    expect(app.shows("id:settings-agent-custom-dsh")).toBe(false);
     await app.window("settings").screenshot("shots/settings-6-cleared.png");
   } finally {
-    // Put the daemon back the way it was: clear means the PATH search, and a
-    // named program is typed and saved.
-    if (app.value("id:pi-program-input") !== original) {
+    if (app.value("id:settings-agent-input-dsh") !== original) {
       if (original === "") {
-        await app.press("id:settings-clear");
+        await app.press("id:settings-agent-clear-dsh");
       } else {
-        await app.press("id:settings-clear");
+        await app.press("id:settings-agent-clear-dsh");
         await app.wait(300);
-        await app.type("id:pi-program-input", original);
-        await app.press("id:settings-save");
+        await app.type("id:settings-agent-input-dsh", original);
+        await app.press("id:settings-agent-save-dsh");
       }
       await app.wait(600);
     }

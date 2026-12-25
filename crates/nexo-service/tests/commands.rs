@@ -400,6 +400,7 @@ impl Harness {
         let environment = Environment::detect(EnvironmentConfig {
             pi_binary: Some(fake_pi(&scratch).to_string_lossy().into_owned()),
             extra_path: Vec::new(),
+            ..Default::default()
         });
         let manager = RuntimeManager::new(environment, limit);
         let clock = Arc::new(AtomicI64::new(START));
@@ -1925,6 +1926,7 @@ impl Harness {
         let environment = Environment::detect(EnvironmentConfig {
             pi_binary: Some(scratch.join("pi").to_string_lossy().into_owned()),
             extra_path: Vec::new(),
+            ..Default::default()
         });
         Harness {
             scratch: Scratch::reattach(scratch),
@@ -4017,4 +4019,106 @@ fn clearing_the_pi_program_setting_stops_naming_a_program() {
         json!(fake),
         "a cleared setting still decides what runs"
     );
+}
+
+#[test]
+fn agent_settings_manage_enable_disable_and_binary_path_for_all_agents() {
+    let harness = Harness::new("agent-settings");
+    let before = harness.request("cmd-agents-1", Method::EnvironmentAgents, json!({}));
+    assert!(before.ok, "{before:?}");
+    let agents = before.data.as_ref().expect("data")["agents"]
+        .as_array()
+        .expect("agents array");
+    assert_eq!(agents.len(), nexo_proto::entities::AgentKind::ALL.len());
+    assert!(agents.iter().all(|entry| entry["enabled"] == json!(true)));
+
+    // Set a custom executable binary for codex and disable claude.
+    let custom_codex = harness.scratch.path().join("custom-codex");
+    std::fs::write(&custom_codex, "#!/bin/sh\nexit 0\n").expect("write");
+    nexo_core::platform::make_executable(&custom_codex).expect("chmod");
+    let codex_path = custom_codex.to_string_lossy().into_owned();
+
+    let set_codex = harness.request(
+        "cmd-set-codex",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "codex", "binaryPath": codex_path }),
+    );
+    assert!(set_codex.ok, "{set_codex:?}");
+    let codex_entry = set_codex.data.as_ref().expect("data")["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|entry| entry["agent"] == json!("codex"))
+        .expect("codex entry");
+    assert_eq!(codex_entry["binaryPath"], json!(codex_path));
+    assert_eq!(codex_entry["resolved"], json!(codex_path));
+    assert_eq!(codex_entry["enabled"], json!(true));
+
+    // A non-executable path is refused and leaves existing state untouched.
+    let bad = harness.request(
+        "cmd-set-codex-bad",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "codex", "enabled": false, "binaryPath": "/no/such/codex" }),
+    );
+    assert!(!bad.ok);
+    assert_eq!(bad.error.as_ref().expect("err").code, nexo_proto::error::ErrorCode::BadRequest);
+    assert!(harness.store.agent_enabled(nexo_proto::entities::AgentKind::Codex).expect("store"));
+    assert_eq!(
+        harness.store.agent_binary(nexo_proto::entities::AgentKind::Codex).expect("store").as_deref(),
+        Some(codex_path.as_str())
+    );
+
+    // Disable claude: creating a new thread and querying draft catalog must reflect it.
+    let disable_claude = harness.request(
+        "cmd-disable-claude",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "claude", "enabled": false }),
+    );
+    assert!(disable_claude.ok, "{disable_claude:?}");
+    assert!(!harness.store.agent_enabled(nexo_proto::entities::AgentKind::Claude).expect("store"));
+
+    let create_disabled = harness.request(
+        "cmd-create-disabled",
+        Method::ThreadsCreate,
+        json!({ "title": "Should fail", "agent": "claude" }),
+    );
+    assert!(!create_disabled.ok);
+    assert_eq!(
+        create_disabled.error.as_ref().expect("err").code,
+        nexo_proto::error::ErrorCode::BadRequest
+    );
+
+    let catalog = harness.request(
+        "cmd-catalog-disabled",
+        Method::PiAvailableModels,
+        json!({ "agent": "claude" }),
+    );
+    assert!(catalog.ok, "{catalog:?}");
+    assert_eq!(catalog.data.as_ref().expect("data")["data"]["models"], json!([]));
+    assert!(
+        catalog.data.as_ref().expect("data")["data"]["problem"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("disabled")
+    );
+
+    // Clear codex binaryPath and re-enable claude.
+    let clear_codex = harness.request(
+        "cmd-clear-codex",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "codex", "binaryPath": null }),
+    );
+    assert!(clear_codex.ok, "{clear_codex:?}");
+    assert_eq!(
+        harness.store.agent_binary(nexo_proto::entities::AgentKind::Codex).expect("store"),
+        None
+    );
+
+    let reenable_claude = harness.request(
+        "cmd-enable-claude",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "claude", "enabled": true }),
+    );
+    assert!(reenable_claude.ok, "{reenable_claude:?}");
+    assert!(harness.store.agent_enabled(nexo_proto::entities::AgentKind::Claude).expect("store"));
 }

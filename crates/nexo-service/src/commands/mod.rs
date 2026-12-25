@@ -170,6 +170,7 @@ impl Service {
             Method::ProjectsSaveScripts => self.save_project_scripts(request),
             Method::ProjectsDelete => self.projects_delete(request),
             Method::EnvironmentSetPiProgram => self.environment_set_pi_program(request),
+            Method::EnvironmentSetAgent => self.environment_set_agent(request),
             Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => {
                 Err(ServiceError::Unsupported(
                     "a subscription is set up as a frame on the socket, not as a request"
@@ -243,6 +244,10 @@ impl Service {
             Method::EnvironmentPiProgram => {
                 let program = self.pi_program()?;
                 Ok(serde_json::to_value(program).expect("a Pi program is JSON"))
+            }
+            Method::EnvironmentAgents => {
+                let settings = self.agent_settings()?;
+                Ok(serde_json::to_value(settings).expect("agent settings are JSON"))
             }
             Method::ProjectsList => self.projects_list(),
             other => Err(ServiceError::Unsupported(format!(

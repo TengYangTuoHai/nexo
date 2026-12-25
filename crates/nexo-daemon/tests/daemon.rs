@@ -1254,6 +1254,56 @@ fn a_launch_flag_seeds_the_setting_only_when_nothing_is_set_yet() {
     let _ = std::fs::remove_dir_all(&state_dir);
 }
 
+#[test]
+fn multi_agent_settings_survive_a_daemon_restart() {
+    let harness = Harness::new("agents-restart");
+    let custom_codex = harness
+        .scratch
+        .write("codex-custom", "#!/bin/sh\nexit 0\n")
+        .to_string_lossy()
+        .into_owned();
+    let mut client = harness.client();
+    let set = request(
+        &mut client,
+        "c-set-agent",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "codex", "enabled": false, "binaryPath": custom_codex }),
+    );
+    assert!(set.ok, "{set:?}");
+    drop(client);
+
+    let (daemon, state_dir) = harness.release_scratch();
+    daemon.shutdown();
+
+    let mut config = Config::new(&state_dir);
+    config.probe_login_shell = false;
+    config.port = 0;
+    let restarted = serve::start(config).expect("restart");
+    assert!(
+        !restarted
+            .store
+            .agent_enabled(nexo_proto::entities::AgentKind::Codex)
+            .expect("store")
+    );
+    assert_eq!(
+        restarted
+            .store
+            .agent_binary(nexo_proto::entities::AgentKind::Codex)
+            .expect("store")
+            .as_deref(),
+        Some(custom_codex.as_str())
+    );
+    assert_eq!(
+        restarted
+            .service
+            .environment()
+            .configured_binary(nexo_proto::entities::AgentKind::Codex),
+        Some(custom_codex.as_str())
+    );
+    restarted.shutdown();
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
 /* ------------------------------------------------------------- auto-settle ---- */
 
 #[test]

@@ -51,6 +51,70 @@ impl Service {
         Ok(serde_json::to_value(program).expect("a Pi program is JSON"))
     }
 
+    /// Updates one adapted agent's enabled flag and/or configured binary path.
+    ///
+    /// Both fields are optional so a client can toggle an agent without touching
+    /// its path, or save/clear a path without changing its enabled flag. Validation
+    /// runs before any write so a refused path never leaves half the change behind.
+    pub(super) fn environment_set_agent(
+        &self,
+        request: &Request,
+    ) -> Result<Value, ServiceError> {
+        let raw_agent = request
+            .payload
+            .get("agent")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ServiceError::BadRequest("agent is required".to_owned()))?;
+        let agent = AgentKind::from_stored(raw_agent)
+            .ok_or_else(|| ServiceError::BadRequest(format!("unknown agent {raw_agent}")))?;
+
+        let enabled = match request.payload.get("enabled") {
+            None => None,
+            Some(value) => Some(value.as_bool().ok_or_else(|| {
+                ServiceError::BadRequest("enabled must be a boolean".to_owned())
+            })?),
+        };
+
+        let binary_update = match request.payload.get("binaryPath") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(value) => {
+                let text = value.as_str().ok_or_else(|| {
+                    ServiceError::BadRequest(
+                        "binaryPath has to be a path, or null to clear it".to_owned(),
+                    )
+                })?;
+                let trimmed = text.trim();
+                if !trimmed.is_empty() && !nexo_core::env::is_executable(Path::new(trimmed)) {
+                    return Err(ServiceError::BadRequest(format!(
+                        "there is no executable file at {trimmed}"
+                    )));
+                }
+                Some((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+            }
+        };
+
+        if enabled.is_none() && binary_update.is_none() {
+            return Err(ServiceError::BadRequest(
+                "setAgent requires enabled or binaryPath".to_owned(),
+            ));
+        }
+
+        if let Some(next_binary) = binary_update {
+            self.store.set_agent_binary(agent, next_binary.as_deref())?;
+            self.update_environment(|environment| {
+                environment.set_configured_binary(agent, next_binary.as_deref());
+            });
+        }
+
+        if let Some(next_enabled) = enabled {
+            self.store.set_agent_enabled(agent, next_enabled)?;
+        }
+
+        let settings = self.agent_settings()?;
+        Ok(serde_json::to_value(settings).expect("agent settings are JSON"))
+    }
+
     /// What a thread's agent offers as work modes right now.
     ///
     /// Pi's three are this app's own vocabulary — it enforces none of them. An
@@ -276,6 +340,12 @@ impl Service {
         workspace: Option<&str>,
         cache_only: bool,
     ) -> Value {
+        if !self.store.agent_enabled(agent).unwrap_or(true) {
+            return json!({
+                "models": Vec::<Value>::new(),
+                "problem": format!("agent {} is disabled in settings", agent.as_str()),
+            });
+        }
         let environment = self.environment();
         let launch = match environment.resolve_agent(agent) {
             Ok(launch) => launch,

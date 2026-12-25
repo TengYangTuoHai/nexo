@@ -33,6 +33,7 @@ import {
   checkTranscriptPage,
   checkWorktreeSetup,
   checkPiProgram,
+  checkAgentSettings,
   decodeServerFrame,
   sequence,
 } from "../src/protocolCheck";
@@ -91,6 +92,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   project: checkProject,
   "pi-program-named": checkPiProgram,
   "pi-program-searched": checkPiProgram,
+  "agent-settings": checkAgentSettings,
   "receipt-completed": checkReceipt,
   "receipt-unknown": checkReceipt,
   "event-interrupted": checkThreadEvent,
@@ -138,7 +140,7 @@ describe("the shared fixture batch", () => {
 
   test("the method table is the one the Rust side generated", () => {
     expect([...METHODS]).toEqual(PROTOCOL_METHOD_NAMES);
-    expect(METHODS.length).toBe(80);
+    expect(METHODS.length).toBe(82);
   });
 });
 
@@ -327,6 +329,7 @@ describe("what the decoder refuses", () => {
       "message-without-content": checkMessage,
       "runtime-dialog-unknown-kind": checkRuntime,
       "pi-program-unknown-path-source": checkPiProgram,
+      "agent-settings-unknown-agent": checkAgentSettings,
     };
     for (const [name, value] of Object.entries(PROTOCOL_BAD_FIXTURES)) {
       const decoder = decodersForBad[name];

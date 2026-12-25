@@ -206,6 +206,14 @@ export function noteCachedModels(agent: AgentKind, raw: unknown): void {
   catalogs.set({ ...catalogs(), [agent]: models });
 }
 
+/** Forgets one agent's rows and problem, e.g. after its binary path changed or
+ * it was disabled in Settings. */
+export function clearAgentCatalog(agent: AgentKind): void {
+  setCatalogFetching(agent, false);
+  catalogs.set({ ...catalogs(), [agent]: [] });
+  problems.set({ ...problems(), [agent]: null });
+}
+
 /** Forgets every agent's rows and problem. The catalogs are one daemon's answer
  * about the agents it runs, so a scope that moved to another daemon has nothing
  * here it may still show: another machine installs other agents, and a row kept

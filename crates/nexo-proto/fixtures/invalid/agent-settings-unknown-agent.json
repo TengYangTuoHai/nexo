@@ -1,0 +1,12 @@
+{
+  "agents": [
+    {
+      "agent": "telepathy",
+      "binaryPath": null,
+      "enabled": true,
+      "problem": null,
+      "resolved": null
+    }
+  ],
+  "pathSource": "inherited"
+}

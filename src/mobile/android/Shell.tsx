@@ -24,6 +24,7 @@ import { mobileHasLiveMachine } from "../connected";
 import { AppNotifications } from "../../notifications";
 import { availableWorkModes, WorkModeConfirmation } from "../../permissions";
 import { preferredAgent, preferredModel } from "../../sessionPreference";
+import { enabledAgentKinds } from "../../agentSettings";
 import {
   activeEnvironmentId,
   agentPresetChoice,
@@ -500,6 +501,7 @@ export function AndroidShell() {
       {modelMenuOpen() ? (
         <AndroidModelPickerSheet
           agent={currentShell()?.agent ?? preferredAgent(activeEnvironmentId())}
+          enabledAgents={() => enabledAgentKinds(activeEnvironmentId())}
           hasThread={currentShell() !== null}
           current={currentShell()?.model ?? preferredModel(activeEnvironmentId())}
           currentLevel={composerThinkingLevel()}

@@ -30,7 +30,7 @@ mod workspace_delivery;
 use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
 use nexo_core::projection::{MessageDelta, Projector, ThreadState, last_activity_ms};
 use nexo_core::runtime::{RuntimeError, RuntimeHandle, RuntimeManager, RuntimeSpec};
-use nexo_proto::entities::{AgentKind, PiProgram, ThreadShell, WorkMode};
+use nexo_proto::entities::{AgentConfig, AgentKind, AgentSettings, PiProgram, ThreadShell, WorkMode};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::events::EventBody;
 use nexo_store::{Store, StoreError, StoreOptions};
@@ -453,6 +453,43 @@ impl Service {
                 problem: Some(reason.to_string()),
                 path_source: environment.path_source(),
             },
+        })
+    }
+
+    /// Every adapted agent's enabled state, configured binary path, and
+    /// currently resolved executable on this daemon.
+    pub fn agent_settings(&self) -> Result<AgentSettings, StoreError> {
+        let configured_binaries = self.store.all_agent_binaries()?;
+        let configured_enabled = self.store.all_agent_enabled()?;
+        let environment = self.environment();
+        let path_source = environment.path_source();
+        let agents = AgentKind::ALL
+            .into_iter()
+            .map(|agent| {
+                let key = agent.as_str();
+                let enabled = configured_enabled.get(key).copied().unwrap_or(true);
+                let binary_path = configured_binaries.get(key).cloned();
+                match environment.resolve_agent(agent) {
+                    Ok(launch) => AgentConfig {
+                        agent,
+                        enabled,
+                        binary_path,
+                        resolved: Some(launch.program.to_string_lossy().into_owned()),
+                        problem: None,
+                    },
+                    Err(reason) => AgentConfig {
+                        agent,
+                        enabled,
+                        binary_path,
+                        resolved: None,
+                        problem: Some(reason.to_string()),
+                    },
+                }
+            })
+            .collect();
+        Ok(AgentSettings {
+            agents,
+            path_source,
         })
     }
 
