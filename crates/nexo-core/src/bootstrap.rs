@@ -567,12 +567,11 @@ pub(crate) fn request_for_json(
 /// it. Anything else (a proxy page, a truncated answer) keeps the status and the
 /// body, because then they are all there is to go on.
 fn daemon_failure(status: &str, body: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(body) {
-        if let Some(message) = value.get("message").and_then(Value::as_str) {
-            if !message.trim().is_empty() {
-                return message.trim().to_owned();
-            }
-        }
+    if let Ok(value) = serde_json::from_str::<Value>(body)
+        && let Some(message) = value.get("message").and_then(Value::as_str)
+        && !message.trim().is_empty()
+    {
+        return message.trim().to_owned();
     }
     format!("{status}: {body}")
 }

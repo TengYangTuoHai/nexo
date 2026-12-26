@@ -133,7 +133,7 @@ mod tests {
         };
         assert!(row(0).iter().all(|&value| value == 255));
         assert!(row(pixels as usize - 1).iter().all(|&value| value == 255));
-        assert!(scanlines.iter().any(|&value| value == 0), "the code has dark modules");
+        assert!(scanlines.contains(&0), "the code has dark modules");
     }
 
     #[test]
