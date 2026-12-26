@@ -21,6 +21,7 @@ fn fake(scratch: &Scratch, resume_session: Option<String>) -> AgyConfig {
         cwd: scratch.path().to_path_buf(),
         work_mode: "default".to_owned(),
         resume_session,
+        args: Vec::new(),
     }
 }
 

@@ -186,8 +186,16 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
     let configured_binaries = store
         .all_agent_binaries()
         .map_err(|error| StartError::Store(error.to_string()))?;
-    let environment =
-        resolve_environment(&state_dir, &config, configured_pi.as_deref(), configured_binaries);
+    let configured_args = store
+        .all_agent_args()
+        .map_err(|error| StartError::Store(error.to_string()))?;
+    let environment = resolve_environment(
+        &state_dir,
+        &config,
+        configured_pi.as_deref(),
+        configured_binaries,
+        configured_args,
+    );
     let service = Arc::new(Service::new(
         Arc::clone(&store),
         RuntimeManager::new(environment, MAX_CONCURRENT_RUNTIMES),
@@ -608,10 +616,12 @@ fn resolve_environment(
     config: &Config,
     configured_pi: Option<&str>,
     configured_binaries: std::collections::BTreeMap<String, String>,
+    configured_args: std::collections::BTreeMap<String, Vec<String>>,
 ) -> Environment {
     let environment_config = nexo_core::env::EnvironmentConfig {
         pi_binary: configured_pi.map(str::to_owned),
         agent_binaries: configured_binaries,
+        agent_args: configured_args,
         extra_path: config.extra_path.clone(),
     };
     let cache_path = state_dir.join("environment.json");

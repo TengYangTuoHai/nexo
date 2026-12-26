@@ -246,6 +246,12 @@ typed saves and dials in the same request, so filling the field and turning the 
 one act rather than a trip to the save button first. What the daemon refuses still arrives in
 the error line, as the sentence it sent rather than the HTTP status and JSON around it.
 
+A model's switch in an agent's drawer is the window's preference, not the agent's
+setting: the catalog belongs to the agent and the machine, and turning a row off
+only decides what the pickers offer. So it is stored beside the model favorites
+rather than sent to the daemon, and it is listed as hidden rather than as shown, so
+a model the agent starts offering later appears without being switched on.
+
 Relay access follows Alma's Remote Access page where the two overlap. The pairing link is
 drawn as a QR code, so a phone scans the screen rather than typing the connect code; the
 picture is black on white by the encoder, because a scanner reads the code's ink and not the
@@ -262,6 +268,9 @@ beside, and a saved key can be removed.
 | Select option highlight | background color, `instant`, ease-out | instant |
 | Switch toggle | NSH `Switch` track color and knob transform | instant |
 | Agent row hover, expand or collapse | row wash `instant` ease-out; disclosure chevron rotates `90deg` `instant` ease-in-out while the indented binary-path drawer joins or leaves with the layout commit | instant; chevron and drawer settle at rest |
+| Agent drawer: the Arguments field and the Models list | none: they join the drawer with the layout commit | same |
+| Switch a model in the Models list, or Select all / Invert | the checkbox glyph swaps and the row's name dims or brightens, `instant`, ease-out | instant |
+| Refresh the Models list | the reading line replaces the rows in place; no spinner, because the answer is the agent's and not a progress of ours | same |
 | Button hover and press | wash color `instant`; press scales by `SCALE.press`, `instant`, soft settle (hover does not grow the button) | instant |
 | Text field focus | border and focus ring, `instant`, ease-out | instant |
 | Relay access: the hint that asks for a server address appears or leaves as the address is typed, saved or imported | none: the line joins the enable row with the layout commit, so the row grows by the line it gained | same |

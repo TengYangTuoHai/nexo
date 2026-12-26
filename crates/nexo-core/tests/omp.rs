@@ -21,6 +21,7 @@ fn fake(scratch: &Scratch) -> OmpConfig {
         path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
         cwd: scratch.path().to_path_buf(),
         work_mode: "always-ask".to_owned(),
+        args: Vec::new(),
     }
 }
 
@@ -156,6 +157,7 @@ fn a_real_omp_turn_settles_the_thread() {
         path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
         cwd: scratch.path().to_path_buf(),
         work_mode: "yolo".to_owned(),
+        args: Vec::new(),
     };
     let (session, records) = OmpSession::start(&config, 1).expect("start");
     let state = session

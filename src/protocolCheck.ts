@@ -431,6 +431,17 @@ function stringListField(
   return value as string[];
 }
 
+/** A string list whose key may be absent, which means the empty list the Rust side
+ * defaults to: a daemon from before the field existed still answers this shape. */
+function defaultedStringList(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+): string[] {
+  if (!(key in object) || object[key] === null) return [];
+  return stringListField(object, key, path);
+}
+
 /* ------------------------------------------------------------------ enums ---- */
 
 const RUN_STATUSES = makeEnum([
@@ -558,6 +569,7 @@ export function checkAgentConfig(value: unknown, path = "value"): AgentConfig {
     agent: enumField(object, "agent", path, AGENT_KINDS),
     enabled: boolean(object, "enabled", path),
     binaryPath: optionalString(object, "binaryPath", path),
+    args: defaultedStringList(object, "args", path),
     resolved: optionalString(object, "resolved", path),
     problem: optionalString(object, "problem", path),
   };

@@ -20,6 +20,7 @@ fn pi_answers_with_the_rows_a_picker_draws_and_leaves_no_process_behind() {
         &program(&scratch),
         "/bin:/usr/bin",
         scratch.path(),
+        &[],
     )
     .expect("a catalog");
     assert_eq!(
@@ -35,6 +36,7 @@ fn a_program_that_is_not_there_is_a_problem_string_and_not_a_panic() {
         &scratch.path().join("no-such-pi"),
         "/bin:/usr/bin",
         scratch.path(),
+        &[],
     )
     .expect_err("no Pi, no catalog");
     assert!(!problem.is_empty(), "{problem}");
@@ -46,6 +48,7 @@ fn the_harness_answers_with_its_routes_and_compositions_without_a_thread() {
     let config = nexo_core::dshweb::host::HostConfig {
         program: std::env::var("DSH_BINARY").unwrap_or_else(|_| "dsh".to_owned()).into(),
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     };
     // One read of the host answers both halves a draft draws: the routes it can run
     // and the compositions it can be built from.
@@ -75,6 +78,7 @@ fn the_harness_roster_answers_without_a_session() {
     let config = nexo_core::dshweb::host::HostConfig {
         program: std::env::var("DSH_BINARY").unwrap_or_else(|_| "dsh".to_owned()).into(),
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     };
     let answer = nexo_core::dshweb::presets(&config).expect("a roster");
     let presets = answer["presets"].as_array().expect("preset rows");

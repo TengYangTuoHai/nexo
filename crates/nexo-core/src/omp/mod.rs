@@ -43,6 +43,8 @@ pub struct OmpConfig {
     /// The approval mode omp starts on. It is a launch option, not a record: omp
     /// has no RPC that changes it for a running process.
     pub work_mode: String,
+    /// The user's extra arguments for this agent, appended after omp's own.
+    pub args: Vec<String>,
 }
 
 /// One omp process, and the record stream read from it.
@@ -63,7 +65,10 @@ impl OmpSession {
             program: config.program.clone(),
             path: config.path.clone(),
             cwd: config.cwd.clone(),
-            args: launch_args(&config.work_mode),
+            args: launch_args(&config.work_mode)
+                .into_iter()
+                .chain(config.args.iter().cloned())
+                .collect(),
             extra_env: Vec::new(),
             translate,
         };

@@ -27,6 +27,7 @@ fn fake() -> HostConfig {
     HostConfig {
         program: PathBuf::from(program),
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     }
 }
 
@@ -558,6 +559,7 @@ fn a_closed_host_propagates_a_gone_prompt_outcome() {
     let config = HostConfig {
         program,
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     };
     let (session, records) = CodexSession::start(
         &config,
@@ -633,6 +635,7 @@ fn a_real_codex_turn_streams_and_settles() {
     let config = HostConfig {
         program: PathBuf::from(program),
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     };
     let (session, records) = CodexSession::start(
         &config,

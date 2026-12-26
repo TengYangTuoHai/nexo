@@ -25,6 +25,8 @@ pub struct EiConfig {
     pub cwd: PathBuf,
     pub settings_file: PathBuf,
     pub no_session: bool,
+    /// The user's extra arguments for this agent, appended after ei's own.
+    pub args: Vec<String>,
 }
 
 struct State {
@@ -113,6 +115,7 @@ fn bridge_config(config: &EiConfig) -> Result<(BridgeConfig, SettingsFile), Brid
     if config.no_session {
         args.push("--no-session".to_owned());
     }
+    args.extend(config.args.iter().cloned());
     let config = BridgeConfig {
         program: config.program.clone(),
         path: config.path.clone(),

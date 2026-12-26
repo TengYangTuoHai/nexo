@@ -48,9 +48,21 @@ const PROBE_ARGS: [&str; 3] = ["--mode", "rpc", "--no-session"];
 /// Pi and omp answer the same `get_available_models`, so this is one probe for
 /// both. The rows are the picker's shape — provider, id, name — with the name
 /// falling back to the id, because the agent's `name` is what a person reads and
-/// not every configured model has one.
-pub fn rpc_models(program: &Path, path: &str, workspace: &Path) -> Result<Vec<Value>, String> {
-    rpc_models_with_args(program, path, workspace, &PROBE_ARGS)
+/// not every configured model has one. `args` are the user's extra launch
+/// arguments: a probe starts the agent the way a session would, so a configured
+/// flag that changes the catalog reaches the list the picker shows.
+pub fn rpc_models(
+    program: &Path,
+    path: &str,
+    workspace: &Path,
+    args: &[String],
+) -> Result<Vec<Value>, String> {
+    let probe: Vec<&str> = PROBE_ARGS
+        .iter()
+        .copied()
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    rpc_models_with_args(program, path, workspace, &probe)
 }
 
 pub fn rpc_models_with_args(

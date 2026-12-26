@@ -203,6 +203,15 @@ pub fn agent_enabled_key(agent: AgentKind) -> String {
     format!("agent_enabled/{}", agent.as_str())
 }
 
+/// The setting key for an agent's configured launch arguments.
+///
+/// The value is the argument list as a JSON array: an argument is a word the
+/// daemon passes to the process untouched, so the store keeps the list rather
+/// than one shell-quoted string that would have to be parsed back.
+pub fn agent_args_key(agent: AgentKind) -> String {
+    format!("agent_args/{}", agent.as_str())
+}
+
 /// Names the Pi program the daemon should start, or clears the setting.
 ///
 /// Like `projects`, this is a direct write and not an event: no client reconciles

@@ -733,15 +733,17 @@ export class DaemonCommands {
     return this.call("environment.agents", {}, (value) => checkAgentSettings(value, "answer"));
   }
 
-  /** Updates one adapted agent's enabled flag and/or configured binary path.
-   * Omitted fields remain unchanged; `binaryPath: null` clears a custom path. */
+  /** Updates one adapted agent's enabled flag, configured binary path and/or
+   * extra launch arguments. Omitted fields remain unchanged; `binaryPath: null`
+   * clears a custom path, and an empty `args` list clears the arguments. */
   setAgent(
     agent: AgentKind,
-    patch: { enabled?: boolean; binaryPath?: string | null },
+    patch: { enabled?: boolean; binaryPath?: string | null; args?: string[] },
   ): Promise<AgentSettings> {
     const payload: Record<string, JsonValue> = { agent };
     if (patch.enabled !== undefined) payload.enabled = patch.enabled;
     if (patch.binaryPath !== undefined) payload.binaryPath = patch.binaryPath;
+    if (patch.args !== undefined) payload.args = patch.args;
     return this.call("environment.setAgent", payload, (value) =>
       checkAgentSettings(value, "answer"),
     );

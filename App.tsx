@@ -61,6 +61,7 @@ import {
   SettingsWindow,
 } from "./src/settingsWindow";
 import { enabledAgentKinds } from "./src/agentSettings";
+import type { AgentKind } from "./src/protocol";
 import { UsageDialog, closeUsage, openUsage, usageOpen } from "./src/usageDialog";
 import { thinkingLevelLabel } from "./src/modelCatalog";
 import { preferredAgent, preferredModel } from "./src/sessionPreference";
@@ -201,6 +202,9 @@ import {
   toggleAgentEnabled,
   saveAgentBinaryPath,
   clearAgentBinaryPath,
+  saveAgentArgs,
+  clearAgentArgs,
+  refreshAgentModels,
   refreshSettingsAgents,
   cancelTitleMenu,
   openThreadMenu,
@@ -260,6 +264,16 @@ import { MessageSearchPanel } from "./src/messageSearchPanel";
 import terminalIcon from "./assets/icons/terminal.svg";
 /* One window model, two presenters: the desktop's sidebar and panels, or the
  * phone's navigation stack. */
+/** The Models list's read: the agent is asked in the first checkout the Settings
+ * window's machine has, so a project-scoped model config is the one that answers.
+ * A machine with no project yet asks the daemon in its own directory. */
+function refreshAgentModelsInSettings(agent: AgentKind): void {
+  const environmentId = settingsEnvironmentId();
+  const workspace =
+    settingsProjects().find((project) => project.environmentId === environmentId)?.path ?? "";
+  refreshAgentModels(agent, workspace);
+}
+
 function App() {
   if (mobile) return <MobileShell />;
   return <DesktopShell />;
@@ -754,6 +768,9 @@ function DesktopShell() {
           onToggleAgent={toggleAgentEnabled}
           onSaveAgentBinary={saveAgentBinaryPath}
           onClearAgentBinary={clearAgentBinaryPath}
+          onSaveAgentArgs={saveAgentArgs}
+          onClearAgentArgs={clearAgentArgs}
+          onRefreshAgentModels={refreshAgentModelsInSettings}
           onClose={() => {
             deletingProject.set(null);
             settingsOpen.set(false);

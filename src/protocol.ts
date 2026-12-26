@@ -72,6 +72,12 @@ export type AgentConfig = {
    */
   binaryPath: string | null,
   /**
+   * Extra arguments the daemon appends when it starts this agent, after the
+   * arguments the agent's own protocol requires. Empty means the agent's own
+   * command line is the whole of it.
+   */
+  args: Array<string>,
+  /**
    * The executable the daemon would launch right now, or null when none could
    * be resolved.
    */

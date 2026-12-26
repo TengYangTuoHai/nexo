@@ -456,10 +456,11 @@ impl Service {
         })
     }
 
-    /// Every adapted agent's enabled state, configured binary path, and
-    /// currently resolved executable on this daemon.
+    /// Every adapted agent's enabled state, configured binary path, configured
+    /// launch arguments, and currently resolved executable on this daemon.
     pub fn agent_settings(&self) -> Result<AgentSettings, StoreError> {
         let configured_binaries = self.store.all_agent_binaries()?;
+        let configured_args = self.store.all_agent_args()?;
         let configured_enabled = self.store.all_agent_enabled()?;
         let environment = self.environment();
         let path_source = environment.path_source();
@@ -469,11 +470,13 @@ impl Service {
                 let key = agent.as_str();
                 let enabled = configured_enabled.get(key).copied().unwrap_or(true);
                 let binary_path = configured_binaries.get(key).cloned();
+                let args = configured_args.get(key).cloned().unwrap_or_default();
                 match environment.resolve_agent(agent) {
                     Ok(launch) => AgentConfig {
                         agent,
                         enabled,
                         binary_path,
+                        args,
                         resolved: Some(launch.program.to_string_lossy().into_owned()),
                         problem: None,
                     },
@@ -481,6 +484,7 @@ impl Service {
                         agent,
                         enabled,
                         binary_path,
+                        args,
                         resolved: None,
                         problem: Some(reason.to_string()),
                     },

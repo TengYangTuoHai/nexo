@@ -184,13 +184,25 @@ function readProblem(raw: unknown): string | null {
   return typeof problem === "string" && problem !== "" ? problem : null;
 }
 
+/** One agent's catalog answer: its rows and the problem it named, if any. A
+ * catalog answer is the whole truth for its agent, so its rows cannot be appended
+ * to an older list. Exported so a reader that keeps its own copy of a catalog —
+ * Settings' Models list — reads the same shape the pickers do. */
+export function parseCatalog(
+  agent: AgentKind,
+  raw: unknown,
+): { models: CatalogModel[]; problem: string | null } {
+  return { models: readModels(agent, raw), problem: readProblem(raw) };
+}
+
 /** Folds one agent's `get_available_models`-shaped answer, replacing that agent's
  * list. An answer is the whole truth for its agent, so its rows cannot be appended
  * to an older list. */
 export function noteAvailableModels(agent: AgentKind, raw: unknown): void {
   setCatalogFetching(agent, false);
-  catalogs.set({ ...catalogs(), [agent]: readModels(agent, raw) });
-  problems.set({ ...problems(), [agent]: readProblem(raw) });
+  const { models, problem } = parseCatalog(agent, raw);
+  catalogs.set({ ...catalogs(), [agent]: models });
+  problems.set({ ...problems(), [agent]: problem });
 }
 
 /** Folds a `cacheOnly` answer: only the rows it carries, and only if it carries

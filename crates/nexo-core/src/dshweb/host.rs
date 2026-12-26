@@ -95,6 +95,9 @@ pub struct HostConfig {
     pub program: PathBuf,
     /// The PATH handed to the child.
     pub path: String,
+    /// The user's extra arguments for this agent, appended after the `web`
+    /// subcommand.
+    pub args: Vec<String>,
 }
 
 /// A frame of one stream, as the socket delivered it.
@@ -180,6 +183,7 @@ impl Host {
         let mut command = command_for(&config.program);
         command
             .args(["web", "--host", "127.0.0.1", "--port", "0", "--no-open"])
+            .args(&config.args)
             // Harness scopes its own session catalog to the process's directory.
             // A scratch directory keeps it from scanning whatever project the
             // user launched the daemon from; each session names its own cwd.
@@ -738,6 +742,7 @@ mod tests {
         let error = acquire(&HostConfig {
             program: PathBuf::from("/nonexistent/dsh"),
             path: "/usr/bin:/bin".to_owned(),
+            args: Vec::new(),
         })
         .err()
         .expect("no host");
@@ -750,6 +755,7 @@ mod tests {
         HostConfig {
             program: PathBuf::from(program),
             path: String::new(),
+            args: Vec::new(),
         }
     }
 

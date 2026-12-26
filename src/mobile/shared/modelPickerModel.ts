@@ -23,6 +23,7 @@ import {
   type CatalogModel,
   type RailKind,
 } from "../../modelCatalog";
+import { visibleModels } from "../../modelVisibility";
 
 export type PickerPage = "models" | "presets" | "permissions";
 export type ThinkingNote = "afterFirstTurn" | "none" | "loading";
@@ -80,7 +81,9 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
     return railModels(catalogModels(targetRail), targetRail);
   });
 
-  const rows = computed(() => filterModels(offered(), query()));
+  /* The models a person turned off in Settings → Agents are not offered here: the
+   * catalog says what the agent has, the switch says what this window shows. */
+  const rows = computed(() => filterModels(visibleModels(offered()), query()));
 
   /* A draft's thinking section belongs to the route in view: its current model
    * when that row is here, otherwise the first row shown. Switching to DSH's

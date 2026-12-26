@@ -56,6 +56,8 @@ pub struct AgyConfig {
     pub cwd: PathBuf,
     pub work_mode: WorkMode,
     pub resume_session: Option<String>,
+    /// The user's extra arguments for this agent, appended after `acp --stdio`.
+    pub args: Vec<String>,
 }
 
 /// One queued turn dispatched on the session worker thread.
@@ -742,6 +744,7 @@ fn spawn_command(config: &AgyConfig) -> Command {
     if config.work_mode == AGY_BYPASS {
         command.arg("--dangerously-skip-permissions");
     }
+    command.args(&config.args);
     command
         .current_dir(&config.cwd)
         .env("PATH", &config.path)

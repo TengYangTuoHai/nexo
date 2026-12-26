@@ -1383,6 +1383,10 @@ pub struct AgentConfig {
     /// The executable path the user explicitly configured. Null means auto-detect
     /// from the agent's `*_BINARY` environment variable or `PATH`.
     pub binary_path: Option<String>,
+    /// Extra arguments the daemon appends when it starts this agent, after the
+    /// arguments the agent's own protocol requires. Empty means the agent's own
+    /// command line is the whole of it.
+    pub args: Vec<String>,
     /// The executable the daemon would launch right now, or null when none could
     /// be resolved.
     pub resolved: Option<String>,

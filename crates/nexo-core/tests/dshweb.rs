@@ -25,6 +25,7 @@ fn config() -> HostConfig {
     HostConfig {
         program: program.into(),
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     }
 }
 

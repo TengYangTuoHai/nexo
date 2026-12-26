@@ -117,6 +117,7 @@ import {
   type CatalogModel,
 } from "./modelCatalog";
 import { readStoredFavorites } from "./modelFavorites";
+import { readStoredModelVisibility } from "./modelVisibility";
 import {
   forgetThinkingLevel,
   preferredAgent,
@@ -240,10 +241,13 @@ export {
 export { commandsForThread, connectionError, reportFailure } from "./model/errors";
 export {
   beginSettingsRead,
+  clearAgentArgs,
   clearAgentBinaryPath,
   invalidateSettingsReads,
   openSettings,
+  refreshAgentModels,
   refreshSettingsAgents,
+  saveAgentArgs,
   saveAgentBinaryPath,
   settingsOpen,
   settingsReadIsCurrent,
@@ -546,6 +550,7 @@ export const modelMenuOpen = signal(false);
  * session that starts before it lands uses Pi's defaults. */
 void readStoredPreference(LOCAL_ENVIRONMENT);
 void readStoredFavorites();
+void readStoredModelVisibility();
 /** A title edit belongs to one row and surface; sidebar edits never change the route. */
 export const renaming = signal<{ id: string; title: string; surface: "header" | "sidebar" } | null>(null);
 export const pendingThreadActions = signal<string[]>([]);

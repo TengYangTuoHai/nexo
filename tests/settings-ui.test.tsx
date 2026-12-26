@@ -259,3 +259,48 @@ test("the Environments page saves an ssh environment without connecting to it", 
   await app.wait(300);
   expect(app.shows("id:settings-remove-environment-example@device")).toBe(false);
 });
+
+test("an agent's drawer saves launch arguments and switches the models the picker offers", async () => {
+  const app = await launchAgents();
+
+  // Expand Pi: the drawer carries the binary path, the arguments field and the
+  // agent's own catalog, read when the drawer opens.
+  await app.press("id:settings-agent-row-pi");
+  await app.wait(200);
+  expect(app.shows("id:settings-agent-args-input-pi")).toBe(true);
+  await app.waitUntil(() => app.shows("id:settings-agent-models-pi"), { timeout: 30000 });
+  expect(app.texts("id:settings-agent-models-count-pi")).toContain("3 of 3 on");
+
+  // Turn one model off: the count follows and the picker stops offering the row.
+  await app.press("id:settings-agent-model-pi-fake-fake-model");
+  await app.wait(200);
+  expect(app.texts("id:settings-agent-models-count-pi")).toContain("2 of 3 on");
+
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.wait(300);
+  expect(app.shows("id:model-row-pi-fake-fake-model")).toBe(false);
+  expect(app.shows("id:model-row-pi-fake-other-model")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.wait(200);
+
+  // Invert puts it back and turns the other two off; All puts every row back.
+  await app.press("id:settings-agent-models-invert-pi");
+  await app.wait(200);
+  expect(app.texts("id:settings-agent-models-count-pi")).toContain("1 of 3 on");
+  await app.press("id:settings-agent-models-all-pi");
+  await app.wait(200);
+  expect(app.texts("id:settings-agent-models-count-pi")).toContain("3 of 3 on");
+
+  // The arguments field is saved to the daemon and cleared again, so the agent's
+  // own command line is the whole of it.
+  await app.type("id:settings-agent-args-input-pi", "--verbose --max-turns 3");
+  await app.wait(150);
+  await app.press("id:settings-agent-args-save-pi");
+  await app.wait(600);
+  expect(app.value("id:settings-agent-args-input-pi")).toBe("--verbose --max-turns 3");
+
+  await app.press("id:settings-agent-args-clear-pi");
+  await app.wait(600);
+  expect(app.value("id:settings-agent-args-input-pi")).toBe("");
+});

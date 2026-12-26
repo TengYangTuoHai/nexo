@@ -26,6 +26,7 @@ fn config(scratch: &Scratch, delay_ms: u64, fail_once: bool) -> HostConfig {
     HostConfig {
         program,
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     }
 }
 
@@ -313,6 +314,7 @@ fn a_user_question_is_shown_and_answered_in_the_hosts_shape() {
     let config = HostConfig {
         program,
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     };
     let (session, records) = DshSession::start(
         &config,
@@ -403,6 +405,7 @@ fn a_withdrawn_user_question_clears_the_dialog_it_showed() {
     let config = HostConfig {
         program,
         path: std::env::var("PATH").unwrap_or_default(),
+        args: Vec::new(),
     };
     let (session, records) = DshSession::start(
         &config,

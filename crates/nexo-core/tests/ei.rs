@@ -21,6 +21,7 @@ fn fake(scratch: &Scratch) -> EiConfig {
         cwd: scratch.path().to_path_buf(),
         settings_file: scratch.path().join("settings.json"),
         no_session: false,
+        args: Vec::new(),
     }
 }
 
@@ -205,6 +206,7 @@ fn a_real_ei_turn_settles_the_thread() {
         cwd: scratch.path().to_path_buf(),
         settings_file: scratch.path().join("settings.json"),
         no_session: false,
+        args: Vec::new(),
     };
     let (session, records) = EiSession::start(&config, 1).expect("start");
     session

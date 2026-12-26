@@ -487,6 +487,51 @@ impl Store {
             .call(move |conn| Ok(read::setting(conn, &key)?.as_deref() != Some("false")))
     }
 
+    /// Names (or clears) the extra arguments the daemon appends when it starts
+    /// one adapted agent.
+    ///
+    /// An empty list clears the setting: it means "the agent's own command line
+    /// is the whole of it", which is the same as never having set anything.
+    pub fn set_agent_args(&self, agent: AgentKind, args: Option<&[String]>) -> Result<(), StoreError> {
+        let key = rows::agent_args_key(agent);
+        let value = match args {
+            Some(list) if !list.is_empty() => Some(serde_json::to_string(list)?),
+            _ => None,
+        };
+        self.worker
+            .call(move |conn| rows::write_setting(conn, &key, value.as_deref()))
+    }
+
+    /// The extra arguments configured for one adapted agent, or `None` when unset.
+    pub fn agent_args(&self, agent: AgentKind) -> Result<Option<Vec<String>>, StoreError> {
+        let key = rows::agent_args_key(agent);
+        self.worker.call(move |conn| {
+            let Some(raw) = read::setting(conn, &key)? else {
+                return Ok(None);
+            };
+            let list: Vec<String> = serde_json::from_str(&raw)?;
+            Ok((!list.is_empty()).then_some(list))
+        })
+    }
+
+    /// Every configured agent argument list, keyed by `AgentKind::as_str()`.
+    pub fn all_agent_args(&self) -> Result<BTreeMap<String, Vec<String>>, StoreError> {
+        self.worker.call(|conn| {
+            let mut map = BTreeMap::new();
+            for agent in AgentKind::ALL {
+                let key = rows::agent_args_key(agent);
+                let Some(raw) = read::setting(conn, &key)? else {
+                    continue;
+                };
+                let list: Vec<String> = serde_json::from_str(&raw)?;
+                if !list.is_empty() {
+                    map.insert(agent.as_str().to_owned(), list);
+                }
+            }
+            Ok(map)
+        })
+    }
+
     /// Every adapted agent's enabled state, keyed by `AgentKind::as_str()`.
     pub fn all_agent_enabled(&self) -> Result<BTreeMap<String, bool>, StoreError> {
         self.worker.call(|conn| {

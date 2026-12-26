@@ -37,6 +37,7 @@ import {
   closeAgentPresetsMenu,
   type AgentPresetChoice,
 } from "./agentPresets";
+import { visibleModels } from "./modelVisibility";
 import type { AgentKind } from "./protocol";
 import {
   availableModels,
@@ -252,7 +253,9 @@ export function ModelPicker(props: ModelPickerProps) {
     return railModels(catalogModels(rail), rail);
   });
 
-  const rows = computed(() => filterModels(offered(), query()));
+  /* The models a person turned off in Settings → Agents are not offered here: the
+   * catalog says what the agent has, the switch says what this window shows. */
+  const rows = computed(() => filterModels(visibleModels(offered()), query()));
   const index = computed(() => Math.min(highlighted(), Math.max(rows().length - 1, 0)));
   currentRows = () => rows();
 

@@ -51,11 +51,13 @@ impl Service {
         Ok(serde_json::to_value(program).expect("a Pi program is JSON"))
     }
 
-    /// Updates one adapted agent's enabled flag and/or configured binary path.
+    /// Updates one adapted agent's enabled flag, configured binary path and/or
+    /// extra launch arguments.
     ///
-    /// Both fields are optional so a client can toggle an agent without touching
-    /// its path, or save/clear a path without changing its enabled flag. Validation
-    /// runs before any write so a refused path never leaves half the change behind.
+    /// Every field is optional so a client can toggle an agent without touching
+    /// its path, or save/clear a path without changing its enabled flag.
+    /// Validation runs before any write so a refused path never leaves half the
+    /// change behind.
     pub(super) fn environment_set_agent(
         &self,
         request: &Request,
@@ -94,9 +96,37 @@ impl Service {
             }
         };
 
-        if enabled.is_none() && binary_update.is_none() {
+        // An argument is one word the daemon hands to the process: the client
+        // splits the text it was given, so a value here is already one word and
+        // is passed through untouched. An empty list clears the setting.
+        let args_update = match request.payload.get("args") {
+            None => None,
+            Some(Value::Null) => Some(Vec::new()),
+            Some(value) => {
+                let list = value.as_array().ok_or_else(|| {
+                    ServiceError::BadRequest("args has to be a list of strings".to_owned())
+                })?;
+                let mut args = Vec::with_capacity(list.len());
+                for entry in list {
+                    let word = entry.as_str().ok_or_else(|| {
+                        ServiceError::BadRequest("args has to be a list of strings".to_owned())
+                    })?;
+                    if word.contains('\0') {
+                        return Err(ServiceError::BadRequest(
+                            "an argument cannot carry a null byte".to_owned(),
+                        ));
+                    }
+                    if !word.is_empty() {
+                        args.push(word.to_owned());
+                    }
+                }
+                Some(args)
+            }
+        };
+
+        if enabled.is_none() && binary_update.is_none() && args_update.is_none() {
             return Err(ServiceError::BadRequest(
-                "setAgent requires enabled or binaryPath".to_owned(),
+                "setAgent requires enabled, binaryPath or args".to_owned(),
             ));
         }
 
@@ -104,6 +134,14 @@ impl Service {
             self.store.set_agent_binary(agent, next_binary.as_deref())?;
             self.update_environment(|environment| {
                 environment.set_configured_binary(agent, next_binary.as_deref());
+            });
+        }
+
+        if let Some(next_args) = args_update {
+            let kept = (!next_args.is_empty()).then_some(next_args.as_slice());
+            self.store.set_agent_args(agent, kept)?;
+            self.update_environment(|environment| {
+                environment.set_configured_args(agent, kept);
             });
         }
 
@@ -196,6 +234,7 @@ impl Service {
         Ok(nexo_core::dshweb::host::HostConfig {
             program: launch.program,
             path: launch.path,
+            args: launch.args,
         })
     }
 
@@ -246,6 +285,7 @@ impl Service {
             Ok(launch) => nexo_core::dshweb::host::HostConfig {
                 program: launch.program,
                 path: launch.path,
+                args: launch.args,
             },
             Err(error) => {
                 return Ok(json!({
@@ -367,7 +407,8 @@ impl Service {
             .unwrap_or_else(|| PathBuf::from("/"));
         let live = match agent {
             AgentKind::Pi | AgentKind::Omp => {
-                nexo_core::catalog::rpc_models(&launch.program, &launch.path, &cwd).map(|models| {
+                nexo_core::catalog::rpc_models(&launch.program, &launch.path, &cwd, &launch.args)
+                    .map(|models| {
                     nexo_core::catalog_cache::Catalog {
                         models,
                         presets: None,
@@ -384,7 +425,11 @@ impl Service {
                     program: launch.program.clone(),
                     path: launch.path.clone(),
                     cwd: cwd.clone(),
-                    args: vec!["--rpc".to_owned(), "--no-session".to_owned()],
+                    args: ["--rpc", "--no-session"]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .chain(launch.args.iter().cloned())
+                        .collect(),
                     extra_env: vec![(
                         "EI_SETTINGS_FILE".to_owned(),
                         settings.to_string_lossy().into_owned(),
@@ -401,6 +446,7 @@ impl Service {
             AgentKind::Dsh => nexo_core::dshweb::offer(&nexo_core::dshweb::host::HostConfig {
                 program: launch.program.clone(),
                 path: launch.path.clone(),
+                args: launch.args.clone(),
             })
             .map(|offer| nexo_core::catalog_cache::Catalog {
                 models: offer.models,
@@ -409,6 +455,7 @@ impl Service {
             AgentKind::Codex => nexo_core::codex::offer(&nexo_core::codex::host::HostConfig {
                 program: launch.program.clone(),
                 path: launch.path.clone(),
+                args: launch.args.clone(),
             })
             .map(|models| nexo_core::catalog_cache::Catalog {
                 models,
@@ -422,6 +469,7 @@ impl Service {
                 resume_session: None,
                 // A catalog read must leave no session behind.
                 persist_session: false,
+                args: launch.args.clone(),
             })
             .map(|models| nexo_core::catalog_cache::Catalog {
                 models,
@@ -433,6 +481,7 @@ impl Service {
                 cwd: cwd.clone(),
                 work_mode: work_mode_for_agent(AgentKind::Agy),
                 resume_session: None,
+                args: launch.args.clone(),
             })
             .map(|models| nexo_core::catalog_cache::Catalog {
                 models,

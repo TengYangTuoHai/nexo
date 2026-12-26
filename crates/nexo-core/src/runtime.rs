@@ -857,7 +857,11 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
         program: ticket.launch.program.clone(),
         path: ticket.launch.path.clone(),
         cwd: spec.workspace.clone(),
-        args: vec!["--mode".to_owned(), "rpc".to_owned()],
+        args: ["--mode", "rpc"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(ticket.launch.args.iter().cloned())
+            .collect(),
         extra_env: Vec::new(),
         translate: crate::bridge::passthrough,
     };
@@ -887,6 +891,7 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                         spec.thread_id
                     )),
                     no_session: false,
+                    args: ticket.launch.args.clone(),
                 };
                 crate::ei::EiSession::start(&config, generation)
                     .map_err(|error| RuntimeError::Startup(error.to_string()))
@@ -906,6 +911,7 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                     path: ticket.launch.path.clone(),
                     cwd: spec.workspace.clone(),
                     work_mode: spec.work_mode.clone(),
+                    args: ticket.launch.args.clone(),
                 };
                 crate::omp::OmpSession::start(&omp_config, generation)
                     .map_err(|error| RuntimeError::Startup(error.to_string()))
@@ -921,6 +927,7 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                 let host_config = HostConfig {
                     program: ticket.launch.program.clone(),
                     path: ticket.launch.path.clone(),
+                    args: ticket.launch.args.clone(),
                 };
                 DshSession::start(
                     &host_config,
@@ -942,6 +949,7 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                 let host_config = CodexHostConfig {
                     program: ticket.launch.program.clone(),
                     path: ticket.launch.path.clone(),
+                    args: ticket.launch.args.clone(),
                 };
                 CodexSession::start(
                     &host_config,
@@ -968,6 +976,7 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                     resume_session: spec.resume_session.clone(),
                     // A thread's conversation is the row's to resume.
                     persist_session: true,
+                    args: ticket.launch.args.clone(),
                 };
                 crate::claude::ClaudeSession::start(&claude_config, generation)
                     .map_err(RuntimeError::Startup)
@@ -985,6 +994,7 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                     cwd: spec.workspace.clone(),
                     work_mode: spec.work_mode.clone(),
                     resume_session: spec.resume_session.clone(),
+                    args: ticket.launch.args.clone(),
                 };
                 crate::agy::AgySession::start(&agy_config, generation)
                     .map_err(RuntimeError::Startup)

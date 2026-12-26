@@ -1471,6 +1471,9 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "agents": [
       {
         "agent": "pi",
+        "args": [
+          "--verbose"
+        ],
         "binaryPath": "/Users/dev/.local/bin/pi",
         "enabled": true,
         "problem": null,
@@ -1478,6 +1481,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       },
       {
         "agent": "codex",
+        "args": [],
         "binaryPath": null,
         "enabled": false,
         "problem": null,
@@ -1485,6 +1489,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       },
       {
         "agent": "claude",
+        "args": [],
         "binaryPath": null,
         "enabled": true,
         "problem": "no claude program was found on the PATH the daemon has",

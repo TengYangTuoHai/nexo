@@ -36,6 +36,10 @@ import { EASE, MOTION, SCALE, duration } from "./motion";
 import { LANGUAGE_CHOICES, appLanguage, languageName, setAppLanguage } from "./i18n";
 import { TEXT_SCALE_CHOICES, appTextScale, setAppTextScale } from "./textScale";
 import brainIcon from "../assets/icons/brain.svg";
+import refreshIcon from "../assets/icons/refresh.svg";
+import squareCheckIcon from "../assets/icons/square-check.svg";
+import squareIcon from "../assets/icons/square.svg";
+import wrenchIcon from "../assets/icons/wrench.svg";
 import chevronRightIcon from "../assets/icons/chevron-right.svg";
 import circleAlertIcon from "../assets/icons/circle-alert.svg";
 import folderIcon from "../assets/icons/folder.svg";
@@ -48,6 +52,8 @@ import undo2Icon from "../assets/icons/undo-2.svg";
 import nexoIcon from "../assets/nexo-icon.png";
 import { AGENT_CHOICES, agentMark, agentName } from "./agents";
 import { AGENT_DEFAULT_BINARY } from "./agentSettings";
+import { filterModels, type CatalogModel } from "./modelCatalog";
+import { invertModelsHidden, isModelHidden, setModelHidden, setModelsHidden } from "./modelVisibility";
 import type { AgentConfig, AgentKind, AgentSettings } from "./protocol";
 import type { StartupProblem } from "./startupProblem";
 import { projectMark } from "./projectIdentity";
@@ -137,6 +143,16 @@ const binaryDrafts = signal<Partial<Record<AgentKind, string>>>({});
 const savingAgents = signal<Partial<Record<AgentKind, boolean>>>({});
 /** Per-agent refusal messages from `environment.setAgent`, cleared when edited. */
 const agentRefusals = signal<Partial<Record<AgentKind, string>>>({});
+/** Per-agent launch-argument drafts being typed in the fields, as one line of
+ * space-separated words: the daemon's list is that line split, so the field keeps
+ * what was typed rather than a list the field would have to re-join. */
+const argsDrafts = signal<Partial<Record<AgentKind, string>>>({});
+/** The catalog of the agent whose drawer is open, as the machine on screen last
+ * answered. It is kept here rather than in `src/modelCatalog.ts` because those rows
+ * belong to the composer's machine, and this window may be reading another one. */
+const agentModels = signal<AgentModelsState | null>(null);
+/** The search text in the open drawer's Models list. */
+const agentModelSearch = signal("");
 /** The system's launch-at-login state, as `Application` last read it: `null`
  * while the read is in flight, so the switch shows no guess of its own. */
 const launchAtLogin = signal<boolean | null>(null);
@@ -198,6 +214,78 @@ export function agentBinaryDraft(agent: AgentKind): string {
   return binaryDrafts()[agent] ?? "";
 }
 
+/** What one agent's arguments field currently holds. */
+export function agentArgsDraft(agent: AgentKind): string {
+  return argsDrafts()[agent] ?? "";
+}
+
+/** The rows the drawer's Models list draws: the machine's catalog for one agent,
+ * or `null` before it has answered. */
+export type AgentModelsState = {
+  environment: EnvironmentId;
+  agent: AgentKind;
+  models: CatalogModel[];
+  problem: string | null;
+  loading: boolean;
+};
+
+/** The catalog the open drawer is showing, if one is being read or was answered. */
+export function agentModelsState(): AgentModelsState | null {
+  return agentModels();
+}
+
+/** The search text in the open drawer's Models list. */
+export function agentModelQuery(): string {
+  return agentModelSearch();
+}
+
+/** Replaces the search text; the list follows it as it is typed. */
+export function noteAgentModelQuery(value: string): void {
+  agentModelSearch.set(value);
+}
+
+/** Starts a read of one agent's catalog for the drawer, dropping the previous
+ * agent's rows and search so the list cannot show the wrong agent's models. */
+export function beginAgentModelsRead(environmentId: EnvironmentId, agent: AgentKind): void {
+  agentModels.set({ environment: environmentId, agent, models: [], problem: null, loading: true });
+  agentModelSearch.set("");
+}
+
+/** Records the agent's catalog answer for the drawer's Models list. */
+export function noteAgentModels(
+  environmentId: EnvironmentId,
+  agent: AgentKind,
+  answer: { models: CatalogModel[]; problem: string | null },
+): void {
+  agentModels.set({
+    environment: environmentId,
+    agent,
+    models: answer.models,
+    problem: answer.problem,
+    loading: false,
+  });
+}
+
+/** Records why the drawer could not read the agent's catalog. */
+export function failAgentModels(
+  environmentId: EnvironmentId,
+  agent: AgentKind,
+  reason: string,
+): void {
+  agentModels.set({ environment: environmentId, agent, models: [], problem: reason, loading: false });
+}
+
+/** Updates one agent's arguments draft and retires its previous refusal. */
+export function noteAgentArgsDraft(agent: AgentKind, value: string): void {
+  argsDrafts.set({ ...argsDrafts(), [agent]: value });
+  const currentRefusals = agentRefusals();
+  if (agent in currentRefusals) {
+    const next = { ...currentRefusals };
+    delete next[agent];
+    agentRefusals.set(next);
+  }
+}
+
 /** Whether a write is already in flight for `agent`. */
 export function agentSaving(agent: AgentKind): boolean {
   return savingAgents()[agent] === true;
@@ -218,8 +306,11 @@ export function beginAgentsRead(): void {
   agentsUnsupported.set(false);
   agentsLoadError.set(null);
   binaryDrafts.set({});
+  argsDrafts.set({});
   savingAgents.set({});
   agentRefusals.set({});
+  agentModels.set(null);
+  agentModelSearch.set("");
 }
 
 /** Records what the daemon says for every adapted agent. On an initial read
@@ -232,14 +323,18 @@ export function noteSettingsAgents(snapshot: AgentSettings, syncAgent?: AgentKin
   agentsLoadError.set(null);
   if (syncAgent === undefined) {
     const nextDrafts: Partial<Record<AgentKind, string>> = {};
+    const nextArgs: Partial<Record<AgentKind, string>> = {};
     for (const entry of snapshot.agents) {
       nextDrafts[entry.agent] = entry.binaryPath ?? "";
+      nextArgs[entry.agent] = entry.args.join(" ");
     }
     binaryDrafts.set(nextDrafts);
+    argsDrafts.set(nextArgs);
   } else {
     const entry = snapshot.agents.find((item) => item.agent === syncAgent);
     if (entry !== undefined) {
       binaryDrafts.set({ ...binaryDrafts(), [syncAgent]: entry.binaryPath ?? "" });
+      argsDrafts.set({ ...argsDrafts(), [syncAgent]: entry.args.join(" ") });
     }
   }
 }
@@ -284,6 +379,12 @@ export type SettingsWindowProps = {
   onToggleAgent: (agent: AgentKind, enabled: boolean) => void;
   onSaveAgentBinary: (agent: AgentKind) => void;
   onClearAgentBinary: (agent: AgentKind) => void;
+  /** Saves the launch arguments typed for one agent, or clears them when empty. */
+  onSaveAgentArgs: (agent: AgentKind) => void;
+  /** Clears one agent's launch arguments so its own command line is the whole of it. */
+  onClearAgentArgs: (agent: AgentKind) => void;
+  /** Reads one agent's catalog again for the drawer's Models list. */
+  onRefreshAgentModels: (agent: AgentKind) => void;
   onClose: () => void;
   /** Every project the window knows, in the order the list draws it: local first,
    * then the environments in their session order. */
@@ -324,6 +425,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
         onToggleAgent={props.onToggleAgent}
         onSaveAgentBinary={props.onSaveAgentBinary}
         onClearAgentBinary={props.onClearAgentBinary}
+        onSaveAgentArgs={props.onSaveAgentArgs}
+        onClearAgentArgs={props.onClearAgentArgs}
+        onRefreshAgentModels={props.onRefreshAgentModels}
         onClose={props.onClose}
         projects={props.projects}
         implicit={props.implicit}
@@ -355,6 +459,15 @@ function SettingsWindowBody(props: SettingsWindowProps) {
   const relayDraft = signal("");
   /* The relay registration key being typed; never read back from the daemon. */
   const relayKeyDraft = signal("");
+
+  /* A drawer's Models list is that agent's own catalog on the machine on screen,
+   * so it is read when the drawer opens rather than kept for the window's life: the
+   * agent, not this window, decides what it offers. */
+  effect(() => {
+    const agent = expandedAgent();
+    if (section() !== "agents" || agent === null) return;
+    props.onRefreshAgentModels(agent);
+  });
 
   /* The remote environment list is native state, so it is read when its page is
    * opened rather than kept for the window's life: another window, or an ssh config
@@ -1217,6 +1330,9 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                         onToggle={(enabled) => props.onToggleAgent(agent, enabled)}
                         onSaveBinary={() => props.onSaveAgentBinary(agent)}
                         onClearBinary={() => props.onClearAgentBinary(agent)}
+                        onSaveArgs={() => props.onSaveAgentArgs(agent)}
+                        onClearArgs={() => props.onClearAgentArgs(agent)}
+                        onRefreshModels={() => props.onRefreshAgentModels(agent)}
                       />
                     );
                   }}
@@ -1418,6 +1534,235 @@ function hostDetail(host: SshHost): string {
   return host.aliases.length > 0 ? t("settings.env.also", { aliases: host.aliases.join(", ") }) : "";
 }
 
+/** The models one agent offers, with a switch per row.
+ *
+ * The list is the agent's own catalog on the machine on screen, read when the
+ * drawer opens: the agent decides what it has, and this only decides what the
+ * pickers offer. Turning a row off hides it from the pickers and tells the agent
+ * nothing, so a switch is a preference of this window and never a write to the
+ * daemon — which is also why the switches work before the agent has a binary. */
+function AgentModelsList(props: {
+  agent: AgentKind;
+  ready: () => boolean;
+  onRefresh: () => void;
+}) {
+  const state = (): AgentModelsState | null => {
+    const current = agentModelsState();
+    if (current === null) return null;
+    if (current.agent !== props.agent || current.environment !== settingsEnvironmentId()) return null;
+    return current;
+  };
+  const models = () => state()?.models ?? [];
+  const shown = () => filterModels(models(), agentModelQuery());
+  const problem = () => state()?.problem ?? null;
+  const loading = () => props.ready() && (state() === null || state()?.loading === true);
+  const onCount = () => models().filter((model) => !isModelHidden(model)).length;
+  const canRead = () => props.ready();
+
+  return (
+    <View style={{ gap: 8, paddingTop: 9, borderTopWidth: 1, borderTopColor: palette.border }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+          <Icon src={squareCheckIcon} size={12} tint={palette.mutedForeground} />
+          <Text style={{ color: palette.foreground, fontSize: 11.5, fontWeight: "600" }}>
+            {t("settings.agentsPage.models")}
+          </Text>
+          <If when={models().length > 0}>
+            <Text
+              testID={`settings-agent-models-count-${props.agent}`}
+              style={{ color: palette.mutedForeground, fontSize: 11, fontVariant: ["tabular-nums"] }}
+            >
+              {t("settings.agentsPage.modelsOn", { on: onCount(), total: models().length })}
+            </Text>
+          </If>
+        </View>
+        <View
+          testID={`settings-agent-models-refresh-${props.agent}`}
+          role="button"
+          accessibilityLabel={t("settings.agentsPage.refreshModels")}
+          disabled={!canRead()}
+          onPress={props.onRefresh}
+          hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+          activeStyle={{ transform: `scale(${SCALE.press})` }}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 4,
+            borderRadius: 6,
+            paddingHorizontal: 7,
+            paddingVertical: 3,
+            opacity: canRead() ? 1 : 0.45,
+            cursor: canRead() ? "pointer" : "default",
+            transitionProperty: "background-color, transform",
+            transitionDuration: duration(MOTION.instant),
+            transitionTimingFunction: EASE.settle,
+          }}
+        >
+          <Icon src={refreshIcon} size={11} tint={palette.foreground} />
+          <Text style={{ color: palette.foreground, fontSize: 11, fontWeight: "500" }}>
+            {t("settings.agentsPage.refreshModels")}
+          </Text>
+        </View>
+      </View>
+
+      <If when={loading()}>
+        <Text
+          testID={`settings-agent-models-loading-${props.agent}`}
+          style={{ color: palette.mutedForeground, fontSize: 11.5 }}
+        >
+          {t("settings.agentsPage.modelsLoading")}
+        </Text>
+      </If>
+
+      <If when={!loading() && problem() !== null}>
+        <Text
+          testID={`settings-agent-models-problem-${props.agent}`}
+          style={{ color: palette.mutedForeground, fontSize: 11.5, lineHeight: 16 }}
+        >
+          {problem() ?? ""}
+        </Text>
+      </If>
+
+      <If when={!loading() && problem() === null && models().length === 0}>
+        <Text style={{ color: palette.mutedForeground, fontSize: 11.5 }}>
+          {t("settings.agentsPage.modelsEmpty")}
+        </Text>
+      </If>
+
+      <If when={models().length > 0}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <SettingsField
+            testID={`settings-agent-models-search-${props.agent}`}
+            value={agentModelQuery()}
+            placeholder={t("settings.agentsPage.searchModels")}
+            style={{ flex: 1, minWidth: 0, backgroundColor: palette.card }}
+            onChange={(value) => noteAgentModelQuery(value)}
+          />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            <View
+              testID={`settings-agent-models-all-${props.agent}`}
+              role="button"
+              accessibilityLabel={t("settings.agentsPage.modelsAll")}
+              onPress={() => setModelsHidden(shown(), false)}
+              hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+              style={{
+                borderRadius: 6,
+                paddingHorizontal: 7,
+                paddingVertical: 3,
+                cursor: "pointer",
+                transitionProperty: "background-color",
+                transitionDuration: duration(MOTION.instant),
+                transitionTimingFunction: EASE.out,
+              }}
+            >
+              <Text style={{ color: palette.mutedForeground, fontSize: 11, fontWeight: "500" }}>
+                {t("settings.agentsPage.modelsAll")}
+              </Text>
+            </View>
+            <View
+              testID={`settings-agent-models-invert-${props.agent}`}
+              role="button"
+              accessibilityLabel={t("settings.agentsPage.modelsInvert")}
+              onPress={() => invertModelsHidden(shown())}
+              hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+              style={{
+                borderRadius: 6,
+                paddingHorizontal: 7,
+                paddingVertical: 3,
+                cursor: "pointer",
+                transitionProperty: "background-color",
+                transitionDuration: duration(MOTION.instant),
+                transitionTimingFunction: EASE.out,
+              }}
+            >
+              <Text style={{ color: palette.mutedForeground, fontSize: 11, fontWeight: "500" }}>
+                {t("settings.agentsPage.modelsInvert")}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <View
+          testID={`settings-agent-models-${props.agent}`}
+          style={{
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.card,
+            paddingHorizontal: 4,
+            paddingVertical: 4,
+            gap: 1,
+          }}
+        >
+          <Each of={shown()} key={(model) => `${model.provider}/${model.id}`}>
+            {(item) => {
+              const model = item();
+              const on = () => !isModelHidden(model);
+              return (
+                <View
+                  testID={`settings-agent-model-${props.agent}-${model.provider}-${model.id}`}
+                  role="checkbox"
+                  accessibilityLabel={model.name}
+                  accessibilityState={{ checked: on() }}
+                  onPress={() => setModelHidden(model, on())}
+                  hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.05) }}
+                  activeStyle={{ transform: `scale(${SCALE.press})` }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    paddingHorizontal: 7,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    cursor: "pointer",
+                    transitionProperty: "background-color, transform",
+                    transitionDuration: duration(MOTION.instant),
+                    transitionTimingFunction: EASE.settle,
+                  }}
+                >
+                  <Icon
+                    src={on() ? squareCheckIcon : squareIcon}
+                    size={14}
+                    tint={on() ? palette.foreground : palette.iconMuted}
+                    style={{ flexShrink: 0 }}
+                  />
+                  <Text
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      color: on() ? palette.foreground : palette.mutedForeground,
+                      fontSize: 12,
+                      numberOfLines: 1,
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {model.name}
+                  </Text>
+                  <Text
+                    style={{
+                      flexShrink: 0,
+                      color: palette.mutedForeground,
+                      fontSize: 11,
+                      numberOfLines: 1,
+                    }}
+                  >
+                    {model.provider}
+                  </Text>
+                </View>
+              );
+            }}
+          </Each>
+          <If when={shown().length === 0}>
+            <Text style={{ color: palette.mutedForeground, fontSize: 11.5, paddingHorizontal: 7, paddingVertical: 6 }}>
+              {t("settings.agentsPage.noMatchingModels")}
+            </Text>
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}
+
 /** One collapsible provider row inside the unified Agents surface: compact by
  * default so all adapted agents are visible at a glance, expanding an indented
  * recessed binary-path drawer on click. */
@@ -1430,12 +1775,17 @@ function AgentSettingsRow(props: {
   onToggle: (enabled: boolean) => void;
   onSaveBinary: () => void;
   onClearBinary: () => void;
+  onSaveArgs: () => void;
+  onClearArgs: () => void;
+  onRefreshModels: () => void;
 }) {
   const mark = agentMark(props.agent);
   const config = (): AgentConfig | null =>
     agentsSnapshot()?.agents.find((entry) => entry.agent === props.agent) ?? null;
   const enabled = () => config()?.enabled ?? true;
   const configured = () => config()?.binaryPath ?? "";
+  const configuredArgs = () => config()?.args ?? [];
+  const argsDraft = () => argsDrafts()[props.agent] ?? "";
   const resolved = () => config()?.resolved ?? null;
   const problem = () => config()?.problem ?? null;
   const draft = () => binaryDrafts()[props.agent] ?? "";
@@ -1445,6 +1795,12 @@ function AgentSettingsRow(props: {
   const interactive = () => props.ready() && config() !== null && !saving() && !agentsUnsupported();
   const canSave = () => interactive() && draft().trim() !== configured();
   const canClear = () => interactive() && configured() !== "";
+  /* The daemon reads the field as words, so the same words mean the same list: a
+   * save that would not change the list is not offered. */
+  const argsWords = (text: string) => text.split(/\s+/).filter((word) => word !== "");
+  const canSaveArgs = () =>
+    interactive() && argsWords(argsDraft()).join(" ") !== configuredArgs().join(" ");
+  const canClearArgs = () => interactive() && configuredArgs().length > 0;
   const isOpen = () => props.expanded() && !agentsUnsupported();
 
   const statusKind = (): "loading" | "disabled" | "ready" | "missing" => {
@@ -1760,6 +2116,87 @@ function AgentSettingsRow(props: {
               onPress={props.onSaveBinary}
             />
           </View>
+
+          {/* Extra launch arguments: one word per token, appended to the agent's own */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              paddingTop: 9,
+              borderTopWidth: 1,
+              borderTopColor: palette.border,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Icon src={wrenchIcon} size={12} tint={palette.mutedForeground} />
+              <Text style={{ color: palette.foreground, fontSize: 11.5, fontWeight: "600" }}>
+                {t("settings.agentsPage.arguments")}
+              </Text>
+            </View>
+            <If
+              when={configuredArgs().length > 0}
+              else={
+                <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>
+                  {t("settings.agentsPage.argumentsNone")}
+                </Text>
+              }
+            >
+              <View
+                testID={`settings-agent-args-clear-${props.agent}`}
+                role="button"
+                accessibilityLabel={t("settings.agentsPage.clearArguments")}
+                disabled={!canClearArgs()}
+                onPress={props.onClearArgs}
+                hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+                activeStyle={{ transform: `scale(${SCALE.press})` }}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  borderRadius: 6,
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  opacity: canClearArgs() ? 1 : 0.45,
+                  cursor: canClearArgs() ? "pointer" : "default",
+                  transitionProperty: "background-color, transform",
+                  transitionDuration: duration(MOTION.instant),
+                  transitionTimingFunction: EASE.settle,
+                }}
+              >
+                <Icon src={undo2Icon} size={11} tint={palette.foreground} />
+                <Text style={{ color: palette.foreground, fontSize: 11, fontWeight: "500" }}>
+                  {t("settings.agentsPage.clearArguments")}
+                </Text>
+              </View>
+            </If>
+          </View>
+
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <SettingsField
+              testID={`settings-agent-args-input-${props.agent}`}
+              value={argsDraft()}
+              placeholder={t("settings.agentsPage.argumentsPlaceholder")}
+              disabled={!interactive()}
+              monospace
+              style={{ flex: 1, minWidth: 0, backgroundColor: palette.card }}
+              onChange={(value) => noteAgentArgsDraft(props.agent, value)}
+            />
+            <SettingsButton
+              testID={`settings-agent-args-save-${props.agent}`}
+              label={t("settings.agentsPage.save")}
+              primary
+              enabled={canSaveArgs()}
+              onPress={props.onSaveArgs}
+            />
+          </View>
+
+          <Text style={{ color: palette.mutedForeground, fontSize: 11, lineHeight: 15 }}>
+            {t("settings.agentsPage.argumentsHint", { name: agentName(props.agent) })}
+          </Text>
+
+          <AgentModelsList agent={props.agent} ready={props.ready} onRefresh={props.onRefreshModels} />
 
           <If when={refusal() !== null}>
             <View

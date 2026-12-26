@@ -4122,3 +4122,67 @@ fn agent_settings_manage_enable_disable_and_binary_path_for_all_agents() {
     assert!(reenable_claude.ok, "{reenable_claude:?}");
     assert!(harness.store.agent_enabled(nexo_proto::entities::AgentKind::Claude).expect("store"));
 }
+
+#[test]
+fn agent_settings_round_trip_launch_arguments() {
+    let harness = Harness::new("agent-args");
+    let codex = nexo_proto::entities::AgentKind::Codex;
+    let words = json!(["--verbose", "--sandbox", "workspace-write"]);
+
+    let set = harness.request(
+        "cmd-args-set",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "codex", "args": words }),
+    );
+    assert!(set.ok, "{set:?}");
+    let entry = set.data.as_ref().expect("data")["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|entry| entry["agent"] == json!("codex"))
+        .expect("codex entry")
+        .clone();
+    assert_eq!(entry["args"], words);
+    assert_eq!(
+        harness.store.agent_args(codex).expect("store").expect("args"),
+        vec!["--verbose".to_owned(), "--sandbox".to_owned(), "workspace-write".to_owned()]
+    );
+    // The launch the daemon would exec from carries them, which is what makes a
+    // session and a catalog probe start the agent the same way.
+    assert_eq!(
+        harness.service.environment().configured_args(codex),
+        ["--verbose", "--sandbox", "workspace-write"]
+    );
+
+    // An argument that is not a word is refused before anything is written.
+    let bad = harness.request(
+        "cmd-args-bad",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "codex", "args": ["--verbose", 7] }),
+    );
+    assert!(!bad.ok);
+    assert_eq!(bad.error.as_ref().expect("err").code, nexo_proto::error::ErrorCode::BadRequest);
+    assert_eq!(
+        harness.store.agent_args(codex).expect("store").expect("args").len(),
+        3
+    );
+
+    // An empty list clears the setting: the agent's own command line is the whole
+    // of it again, and the snapshot says so.
+    let cleared = harness.request(
+        "cmd-args-clear",
+        Method::EnvironmentSetAgent,
+        json!({ "agent": "codex", "args": [] }),
+    );
+    assert!(cleared.ok, "{cleared:?}");
+    assert_eq!(harness.store.agent_args(codex).expect("store"), None);
+    assert!(harness.service.environment().configured_args(codex).is_empty());
+    let cleared_entry = cleared.data.as_ref().expect("data")["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|entry| entry["agent"] == json!("codex"))
+        .expect("codex entry")
+        .clone();
+    assert_eq!(cleared_entry["args"], json!([]));
+}

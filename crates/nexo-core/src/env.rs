@@ -48,6 +48,11 @@ pub struct EnvironmentConfig {
     /// Wins over `*_BINARY` environment variables and `PATH` when set.
     #[serde(default)]
     pub agent_binaries: BTreeMap<String, String>,
+    /// Per-agent extra launch arguments, keyed by `AgentKind::as_str()`. Each one
+    /// is passed to the process as its own word, after the arguments the agent's
+    /// own protocol requires.
+    #[serde(default)]
+    pub agent_args: BTreeMap<String, Vec<String>>,
     /// Extra directories to search, e.g. a version manager's bin.
     #[serde(default)]
     pub extra_path: Vec<String>,
@@ -107,6 +112,10 @@ impl std::error::Error for LaunchError {}
 pub struct AgentLaunch {
     pub program: PathBuf,
     pub path: String,
+    /// The user's extra arguments for this agent, appended to whatever the
+    /// agent's own protocol passes. Part of the launch rather than of a caller's
+    /// own list so a session and a catalog probe start the agent the same way.
+    pub args: Vec<String>,
     /// Where the PATH came from, so a diagnostic can say whether the shell probe
     /// worked or the daemon's own environment was used.
     pub path_source: PathSource,
@@ -190,6 +199,36 @@ impl Environment {
         }
         if agent == AgentKind::Pi {
             self.config.pi_binary = entry;
+        }
+    }
+
+    /// The extra arguments the user configured for one agent, in order.
+    #[must_use]
+    pub fn configured_args(&self, agent: AgentKind) -> &[String] {
+        self.config
+            .agent_args
+            .get(agent.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Names (or clears) the extra arguments the user chose for one agent.
+    ///
+    /// An empty list means "no setting", the same as never having set one: the
+    /// agent's own command line is then the whole of it.
+    pub fn set_configured_args(&mut self, agent: AgentKind, args: Option<&[String]>) {
+        let kept: Vec<String> = args
+            .unwrap_or_default()
+            .iter()
+            .filter(|arg| !arg.is_empty())
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            self.config.agent_args.remove(agent.as_str());
+        } else {
+            self.config
+                .agent_args
+                .insert(agent.as_str().to_owned(), kept);
         }
     }
 
@@ -294,7 +333,7 @@ impl Environment {
             if !is_executable(candidate) {
                 return Err(LaunchError::ConfiguredPathUnusable(trimmed.to_owned()));
             }
-            return self.with_interpreter(candidate.to_path_buf(), path);
+            return self.with_interpreter(agent, candidate.to_path_buf(), path);
         }
 
         if let Some(inherited) = std::env::var_os(env_var) {
@@ -308,13 +347,13 @@ impl Environment {
                         inherited.trim().to_owned(),
                     ));
                 }
-                return self.with_interpreter(candidate.to_path_buf(), path);
+                return self.with_interpreter(agent, candidate.to_path_buf(), path);
             }
         }
 
         for name in default_names {
             if let Some(found) = find_in_path(name, &path) {
-                return self.with_interpreter(found, path);
+                return self.with_interpreter(agent, found, path);
             }
         }
 
@@ -363,6 +402,7 @@ impl Environment {
     /// reachable on the same PATH.
     fn with_interpreter(
         &self,
+        agent: AgentKind,
         program: PathBuf,
         path: String,
     ) -> Result<AgentLaunch, LaunchError> {
@@ -384,6 +424,7 @@ impl Environment {
         Ok(AgentLaunch {
             program,
             path,
+            args: self.configured_args(agent).to_vec(),
             path_source: self.path.source,
         })
     }
@@ -670,6 +711,7 @@ mod tests {
             config: EnvironmentConfig {
                 pi_binary: pi_binary.map(str::to_owned),
                 agent_binaries: BTreeMap::new(),
+                agent_args: BTreeMap::new(),
                 extra_path: Vec::new(),
             },
             path: PathSnapshot {
@@ -678,6 +720,29 @@ mod tests {
                 failed_at: None,
             },
         }
+    }
+
+    #[test]
+    fn a_configured_argument_list_reaches_every_launch_of_that_agent() {
+        let scratch = Scratch::new("args");
+        let named = scratch.write_script("my-pi", "named\n");
+        let mut env = environment(
+            scratch.path().to_string_lossy().into_owned(),
+            Some(&named.to_string_lossy()),
+        );
+        assert!(env.resolve_pi().expect("resolve").args.is_empty());
+
+        let words = ["--verbose".to_owned(), "--sandbox".to_owned()];
+        env.set_configured_args(AgentKind::Pi, Some(&words));
+        assert_eq!(env.resolve_pi().expect("resolve").args, words);
+        // Another agent is untouched: the setting names one agent.
+        assert!(env.configured_args(AgentKind::Codex).is_empty());
+
+        // An empty list is the same as no setting: the agent's own command line
+        // is the whole of it again.
+        env.set_configured_args(AgentKind::Pi, Some(&[]));
+        assert!(env.resolve_pi().expect("resolve").args.is_empty());
+        assert!(env.configured_args(AgentKind::Pi).is_empty());
     }
 
     #[test]

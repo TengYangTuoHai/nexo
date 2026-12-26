@@ -88,6 +88,8 @@ pub struct ClaudeConfig {
     /// probe says no: it exists to answer one question and must leave nothing in
     /// the person's own Claude Code store.
     pub persist_session: bool,
+    /// The user's extra arguments for this agent, appended after Claude Code's own.
+    pub args: Vec<String>,
 }
 
 /// One model the CLI's catalog offers.
@@ -677,6 +679,7 @@ impl ClaudeSession {
             // own Claude Code session list.
             args.push("--no-session-persistence".to_owned());
         }
+        args.extend(config.args.iter().cloned());
 
         let mut command = Command::new(&config.program);
         command

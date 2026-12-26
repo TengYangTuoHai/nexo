@@ -60,6 +60,9 @@ pub struct HostConfig {
     pub program: PathBuf,
     /// The PATH handed to the child.
     pub path: String,
+    /// The user's extra arguments for this agent, appended after the app-server
+    /// subcommand.
+    pub args: Vec<String>,
 }
 
 /// What the host says, after its routing decision.
@@ -111,6 +114,7 @@ impl Host {
         let mut command = Command::new(&config.program);
         command
             .args(["app-server", "--listen", "stdio://"])
+            .args(&config.args)
             // Codex loads config from its own home; every thread names its own
             // checkout, so the process needs no working directory of its own.
             .current_dir(std::env::temp_dir())
@@ -615,6 +619,7 @@ mod tests {
                 std::process::id()
             )),
             path: String::new(),
+            args: Vec::new(),
         };
         let panicked = std::panic::catch_unwind(|| {
             acquire_with(&config, |_| panic!("boom during boot"))

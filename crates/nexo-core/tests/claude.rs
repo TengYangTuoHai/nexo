@@ -122,6 +122,7 @@ fn fake(scratch: &Scratch) -> ClaudeConfig {
         work_mode: "default".to_owned(),
         resume_session: None,
         persist_session: false,
+        args: Vec::new(),
     }
 }
 
@@ -999,6 +1000,7 @@ fn the_real_cli_answers_the_handshake() {
         work_mode: "default".to_owned(),
         resume_session: None,
         persist_session: false,
+        args: Vec::new(),
     };
     let (session, _records) = ClaudeSession::start(&config, 1).expect("the real CLI handshake");
     let models = session.models();
