@@ -272,6 +272,7 @@ export function SettingsField(props: {
   value: string;
   placeholder?: string;
   monospace?: boolean;
+  masked?: boolean;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
   onChange: (value: string) => void;
@@ -302,6 +303,7 @@ export function SettingsField(props: {
         value={props.value}
         placeholder={props.placeholder}
         disabled={props.disabled}
+        masked={props.masked}
         autoCorrect={false}
         style={{
           flex: 1,

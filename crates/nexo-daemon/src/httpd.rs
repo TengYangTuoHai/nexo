@@ -11,6 +11,7 @@
 
 use crate::instance::now_ms;
 use crate::lan::{Lan, PairError};
+use crate::relay::{RELAY_OWNER, Relay};
 use crate::tickets::Tickets;
 use crate::ws;
 use serde_json::{Value, json};
@@ -27,7 +28,15 @@ pub const LAN_STATUS_PATH: &str = "/api/lan/status";
 pub const LAN_ENABLE_PATH: &str = "/api/lan/enable";
 pub const LAN_PAIR_CODE_PATH: &str = "/api/lan/pair-code";
 pub const LAN_REVOKE_PATH: &str = "/api/lan/revoke";
+pub const RELAY_STATUS_PATH: &str = "/api/relay/status";
+pub const RELAY_CONFIGURE_PATH: &str = "/api/relay/configure";
 pub const SOCKET_PATH: &str = "/ws";
+
+/// Optional admin surfaces the daemon exposes on loopback, behind the master token.
+pub struct Admin<'a> {
+    pub lan: Option<&'a std::sync::Arc<Lan>>,
+    pub relay: Option<&'a std::sync::Arc<Relay>>,
+}
 
 /// A request head is small; anything bigger is not a request we recognise.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
@@ -233,7 +242,15 @@ pub fn handle(
     tickets: &Tickets,
     readiness: &Value,
 ) -> std::io::Result<Outcome> {
-    handle_loopback(stream, head, &[], token, tickets, readiness, None)
+    handle_loopback(
+        stream,
+        head,
+        &[],
+        token,
+        tickets,
+        readiness,
+        Admin { lan: None, relay: None },
+    )
 }
 
 /// Answers one loopback request with optional LAN admin routes.
@@ -244,8 +261,10 @@ pub fn handle_loopback(
     token: &str,
     tickets: &Tickets,
     readiness: &Value,
-    lan: Option<&std::sync::Arc<Lan>>,
+    admin: Admin<'_>,
 ) -> std::io::Result<Outcome> {
+    let lan = admin.lan;
+    let relay = admin.relay;
     // The upgrade is checked first: it authenticates with a ticket, and a client
     // that has one should not be asked for a header it cannot send.
     if head.path == SOCKET_PATH {
@@ -259,6 +278,40 @@ pub fn handle_loopback(
             &json!({ "ok": false, "code": "UNAUTHORIZED" }),
         )?;
         return Ok(Outcome::Answered);
+    }
+
+    // Requests that came through the outbound relay carry the marker this
+    // process adds while proxying; they are a paired phone, not the local
+    // window, so they never reach the LAN/relay admin routes below.
+    if head.headers.get("x-nexo-relay").is_some_and(|value| value == "1") {
+        return match (head.method.as_str(), head.path.as_str()) {
+            ("GET", READINESS_PATH) => {
+                respond_json(&mut stream, "200 OK", readiness)?;
+                Ok(Outcome::Answered)
+            }
+            ("POST", TICKET_PATH) => {
+                let ticket = tickets.issue_for(RELAY_OWNER);
+                respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({
+                        "ok": true,
+                        "ticket": ticket,
+                        "expiresInSeconds": nexo_proto::TICKET_TTL_SECONDS,
+                        "issuedAtMs": now_ms(),
+                    }),
+                )?;
+                Ok(Outcome::Answered)
+            }
+            _ => {
+                respond_json(
+                    &mut stream,
+                    "404 Not Found",
+                    &json!({ "ok": false, "code": "NOT_FOUND" }),
+                )?;
+                Ok(Outcome::Answered)
+            }
+        };
     }
 
     match (head.method.as_str(), head.path.as_str()) {
@@ -328,6 +381,30 @@ pub fn handle_loopback(
             match lan.revoke_client(client_id) {
                 Ok(status) => respond_json(&mut stream, "200 OK", &status)?,
                 Err(message) => respond_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "code": "LAN_FAILED", "message": message }))?,
+            }
+            Ok(Outcome::Answered)
+        }
+        ("GET", RELAY_STATUS_PATH) => {
+            let Some(relay) = relay else {
+                respond_json(&mut stream, "404 Not Found", &json!({ "ok": false, "code": "NOT_FOUND" }))?;
+                return Ok(Outcome::Answered);
+            };
+            respond_json(&mut stream, "200 OK", &relay.status())?;
+            Ok(Outcome::Answered)
+        }
+        ("POST", RELAY_CONFIGURE_PATH) => {
+            let Some(relay) = relay else {
+                respond_json(&mut stream, "404 Not Found", &json!({ "ok": false, "code": "NOT_FOUND" }))?;
+                return Ok(Outcome::Answered);
+            };
+            let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            if !parsed.is_object() {
+                respond_json(&mut stream, "400 Bad Request", &json!({ "ok": false, "code": "BAD_REQUEST", "message": "a JSON object is required" }))?;
+                return Ok(Outcome::Answered);
+            }
+            match relay.configure(&parsed) {
+                Ok(status) => respond_json(&mut stream, "200 OK", &status)?,
+                Err(message) => respond_json(&mut stream, "400 Bad Request", &json!({ "ok": false, "code": "RELAY_FAILED", "message": message }))?,
             }
             Ok(Outcome::Answered)
         }

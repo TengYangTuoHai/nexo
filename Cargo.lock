@@ -1997,6 +1997,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "futures-util",
  "jni 0.21.1",
  "libc",
  "mdns-sd",
@@ -2004,7 +2005,9 @@ dependencies = [
  "nexo-proto",
  "portable-pty",
  "rand 0.10.3",
+ "rusqlite",
  "russh",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -2012,6 +2015,8 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
+ "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
 ]
 
@@ -2020,6 +2025,7 @@ name = "nexo-daemon"
 version = "0.1.38"
 dependencies = [
  "base64 0.22.1",
+ "futures-util",
  "libc",
  "mdns-sd",
  "nexo-core",
@@ -2027,8 +2033,12 @@ dependencies = [
  "nexo-service",
  "nexo-store",
  "qrcodegen",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-tungstenite",
  "tungstenite 0.24.0",
 ]
 

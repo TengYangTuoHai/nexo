@@ -61,6 +61,7 @@ import {
   pairNow,
   pairPageTitle,
   pairPort,
+  pairRelayUrl,
   reconnectMachine,
   removeMachine,
   saveMachineNow,
@@ -275,6 +276,17 @@ export function IosPairHostPage(props: { onPaired: () => void; onScan: () => voi
           />
         </IosSection>
 
+        <IosSection title={t("mobile.machinesSheet.relaySection")} footer={t("mobile.machinesSheet.relayFooter")}>
+          <IosField
+            title={t("mobile.machinesSheet.relayUrl")}
+            placeholder={t("mobile.machinesSheet.relayUrlPlaceholder")}
+            value={pairRelayUrl()}
+            onChange={pairRelayUrl.set}
+            testID="pair-relay"
+            mono
+          />
+        </IosSection>
+
         <IosSection title={t("mobile.machinesSheet.hostSection")} footer={t("mobile.machinesSheet.hostFooter")}>
           <IosField
             title={t("mobile.machinesSheet.name")}
@@ -312,12 +324,16 @@ export function IosPairHostPage(props: { onPaired: () => void; onScan: () => voi
 
         <IosSection title={t("mobile.machinesSheet.pairingCodeSection")}>
           <IosField
-            title={t("mobile.machinesSheet.code")}
-            placeholder={t("mobile.machinesSheet.codePlaceholder")}
+            title={pairRelayUrl().trim() !== "" ? t("mobile.machinesSheet.connectCode") : t("mobile.machinesSheet.code")}
+            placeholder={
+              pairRelayUrl().trim() !== ""
+                ? t("mobile.machinesSheet.connectCodePlaceholder")
+                : t("mobile.machinesSheet.codePlaceholder")
+            }
             value={pairCode()}
             onChange={pairCode.set}
             testID="pair-code"
-            number
+            number={pairRelayUrl().trim() === ""}
             mono
             onSubmit={() => {
               if (canPair()) submit();

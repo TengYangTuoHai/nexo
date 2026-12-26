@@ -222,6 +222,54 @@ impl Bootstrap {
             json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the revoke task was cancelled")))
         }
     }
+
+    /// Reads the local daemon's outbound relay tunnel status.
+    pub async fn relay_status(this: Instance<Self>) -> String {
+        let _ = this;
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().relay_status()).await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the relay status task was cancelled")))
+        }
+    }
+
+    /// Updates the local daemon's outbound relay tunnel configuration.
+    pub async fn relay_configure(this: Instance<Self>, request: String) -> String {
+        let _ = this;
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            let _ = request;
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let report = blocking(move || {
+                let parsed: serde_json::Value = serde_json::from_str(&request).unwrap_or(serde_json::Value::Null);
+                nexo_core::bootstrap::Bootstrap::new().relay_configure(&parsed)
+            })
+            .await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the relay configuration task was cancelled")))
+        }
+    }
+
+    /// Imports the self-hosted relay server and registration key already configured
+    /// in the Alma desktop app on this computer, and enables the relay here.
+    pub async fn relay_import_alma(this: Instance<Self>) -> String {
+        let _ = this;
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let report = blocking(move || nexo_core::bootstrap::Bootstrap::new().relay_import_alma()).await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the Alma relay import task was cancelled")))
+        }
+    }
 }
 
 /// Environments on other machines: what is saved, and the SSH tunnel to one.
@@ -333,6 +381,24 @@ impl RemoteEnvironments {
             Ok(Ok(answer)) => json_of(answer),
             Ok(Err(message)) => json_of(remote_error(&message)),
             Err(_) => json_of(error_payload("BLOCKED", "the pairing task was cancelled")),
+        }
+    }
+
+    /// Pairs with a Nexo host through an outbound relay tunnel using its relay
+    /// URL and connect code, saving the account like LAN pairing does.
+    pub async fn pair_relay(
+        this: Instance<Self>,
+        relay_url: String,
+        code: String,
+        name: String,
+    ) -> String {
+        let _ = this;
+        configure_mobile_state();
+        let report = blocking(move || environment_pair_relay(&relay_url, &code, &name)).await;
+        match report {
+            Ok(Ok(answer)) => json_of(answer),
+            Ok(Err(message)) => json_of(remote_error(&message)),
+            Err(_) => json_of(error_payload("BLOCKED", "the relay pairing task was cancelled")),
         }
     }
 
@@ -618,7 +684,7 @@ fn environment_remove(target: &str) -> serde_json::Value {
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_remove(target: &str) -> serde_json::Value {
-    if nexo_core::remote_http::is_http_target(target) {
+    if nexo_core::remote_http::is_proxy_target(target) {
         if let Err(message) = nexo_core::remote_http::remove(target) {
             return error_payload("ENVIRONMENT_REFUSED", &message);
         }
@@ -659,6 +725,22 @@ fn environment_pair_http(host: &str, port: u32, code: &str, name: &str) -> Resul
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn environment_pair_relay(_relay_url: &str, _code: &str, _name: &str) -> Result<serde_json::Value, String> {
+    Err("UNSUPPORTED: relay pairing is used by mobile devices.".to_owned())
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn environment_pair_relay(relay_url: &str, code: &str, name: &str) -> Result<serde_json::Value, String> {
+    let paired = nexo_core::remote_http::pair_relay(relay_url, code, name)?;
+    let target = paired.get("target").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let mut answer = environment_list();
+    if let Some(obj) = answer.as_object_mut() {
+        obj.insert("target".to_owned(), serde_json::json!(target));
+    }
+    Ok(answer)
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_ensure(
     target: &str,
     version: &str,
@@ -674,7 +756,7 @@ fn environment_ensure(
     version: &str,
     progress: &dyn Fn(nexo_core::remote::PrepareStage),
 ) -> Result<(String, Option<String>), String> {
-    if nexo_core::remote_http::is_http_target(target) {
+    if nexo_core::remote_http::is_proxy_target(target) {
         progress(nexo_core::remote::PrepareStage::Connecting);
         return nexo_core::remote_http::ensure(target)
             .map(|endpoint| (endpoint.to_string(), nexo_core::remote_http::working_directory(target)));
@@ -690,7 +772,7 @@ fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, 
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, String> {
-    if nexo_core::remote_http::is_http_target(target) {
+    if nexo_core::remote_http::is_proxy_target(target) {
         return nexo_core::remote_http::ticket(target);
     }
     nexo_core::remote_ssh::ticket(target, version)
@@ -703,7 +785,7 @@ fn environment_disconnect(target: &str) {
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_disconnect(target: &str) {
-    if nexo_core::remote_http::is_http_target(target) {
+    if nexo_core::remote_http::is_proxy_target(target) {
         nexo_core::remote_http::disconnect(target);
         return;
     }
@@ -795,6 +877,16 @@ impl RemoteEnvironments {
         "{\"ok\":false,\"code\":\"UNSUPPORTED\",\"message\":\"LAN pairing needs a native host.\"}".to_owned()
     }
 
+    pub async fn pair_relay(
+        this: Instance<Self>,
+        _relay_url: String,
+        _code: String,
+        _name: String,
+    ) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\",\"message\":\"Relay pairing needs a native host.\"}".to_owned()
+    }
+
     pub async fn ensure(
         this: Instance<Self>,
         _target: String,
@@ -863,6 +955,21 @@ impl Bootstrap {
     }
 
     pub async fn lan_revoke_client(this: Instance<Self>, _client_id: String) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn relay_status(this: Instance<Self>) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn relay_configure(this: Instance<Self>, _request: String) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn relay_import_alma(this: Instance<Self>) -> String {
         let _ = this;
         "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
     }

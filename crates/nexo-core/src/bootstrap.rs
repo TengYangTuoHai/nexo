@@ -289,7 +289,36 @@ impl Bootstrap {
         self.lan_request("POST", "/api/lan/revoke", Some(&json!({ "clientId": client_id }).to_string()))
     }
 
+    /// Reads the local daemon's relay tunnel status (never the registration key).
+    pub fn relay_status(&mut self) -> Value {
+        self.admin_request("GET", "/api/relay/status", None, "RELAY_CONTROL_FAILED")
+    }
+
+    /// Updates the local daemon's relay tunnel configuration and returns its status.
+    pub fn relay_configure(&mut self, request: &Value) -> Value {
+        self.admin_request(
+            "POST",
+            "/api/relay/configure",
+            Some(&request.to_string()),
+            "RELAY_CONTROL_FAILED",
+        )
+    }
+
+    /// Imports the self-hosted relay server and registration key currently
+    /// configured in the Alma desktop app on this computer, and enables it here.
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    pub fn relay_import_alma(&mut self) -> Value {
+        match crate::alma_relay::relay_request_from_alma() {
+            Ok(request) => self.relay_configure(&request),
+            Err(message) => error_payload("ALMA_RELAY_UNAVAILABLE", &message),
+        }
+    }
+
     fn lan_request(&self, method: &str, path: &str, body: Option<&str>) -> Value {
+        self.admin_request(method, path, body, "LAN_CONTROL_FAILED")
+    }
+
+    fn admin_request(&self, method: &str, path: &str, body: Option<&str>, failure_code: &str) -> Value {
         let state = match state_dir() {
             Ok(state) => state,
             Err(error) => return error_payload("BAD_STATE_DIR", &error),
@@ -309,7 +338,7 @@ impl Bootstrap {
         };
         match request_for_json(endpoint, &token, method, path, body) {
             Ok(answer) => answer,
-            Err(error) => error_payload("LAN_CONTROL_FAILED", &error),
+            Err(error) => error_payload(failure_code, &error),
         }
     }
 

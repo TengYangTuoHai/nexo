@@ -13,6 +13,7 @@ import {
   environmentSessions,
   forgetHostKey,
   pairLanHost,
+  pairRelayHost,
   remoteEnvironment,
   remoteEnvironmentList,
   removeEnvironment,
@@ -40,6 +41,8 @@ export const machineSavedKey = signal(false);
 
 /** Shared LAN pairing draft state. */
 export const pairName = signal("");
+/** Relay base URL when the form pairs through a relay; empty for LAN pairing. */
+export const pairRelayUrl = signal("");
 export const pairHost = signal("");
 export const pairPort = signal("");
 export const pairCode = signal("");
@@ -55,6 +58,7 @@ export function beginMachines(): void {
 export function beginPair(found: DiscoveredLanHost | null): void {
   clearLanError();
   pairCode.set("");
+  pairRelayUrl.set("");
   if (found === null) {
     pairName.set("");
     pairHost.set("");
@@ -72,10 +76,18 @@ export function beginPair(found: DiscoveredLanHost | null): void {
 export function beginPairLink(link: PairLink): void {
   clearLanError();
   pairName.set("");
+  pairFromDiscovery.set(false);
+  if (link.kind === "relay") {
+    pairRelayUrl.set(link.url);
+    pairHost.set("");
+    pairPort.set("");
+    pairCode.set(link.code);
+    return;
+  }
+  pairRelayUrl.set("");
   pairHost.set(link.host);
   pairPort.set(String(link.port));
   pairCode.set(link.code);
-  pairFromDiscovery.set(false);
 }
 
 export function beginMachineEdit(row: RemoteEnvironment | null): void {
@@ -154,6 +166,9 @@ export function jumpLabel(target: string): string {
 
 export function sessionSubtitle(session: EnvironmentSession): string {
   const row = remoteEnvironment(session.id);
+  if (row?.transport === "relay") {
+    return `Relay · ${row.host ?? ""}`;
+  }
   if (row?.transport === "http") {
     return `LAN · ${row.host ?? ""}:${row.port ?? ""}`;
   }
@@ -178,7 +193,7 @@ export function openSession(
   },
 ): void {
   const row = remoteEnvironment(session.id);
-  if (row?.transport === "http") {
+  if (row?.transport === "http" || row?.transport === "relay") {
     handlers.onOpenHttp(row.target);
     return;
   }
@@ -219,7 +234,9 @@ export function jumpHostName(): string {
 }
 
 export function jumpHostCandidates(): RemoteEnvironment[] {
-  return remoteEnvironmentList().filter((row) => row.target !== editingMachine() && row.transport !== "http");
+  return remoteEnvironmentList().filter(
+    (row) => row.target !== editingMachine() && row.transport !== "http" && row.transport !== "relay",
+  );
 }
 
 export function canSaveMachine(): boolean {
@@ -279,6 +296,12 @@ export async function removeMachine(onRemoved: () => void, description?: string)
 }
 
 export function canPair(): boolean {
+  const relay = pairRelayUrl().trim();
+  if (relay !== "") {
+    if (pairCode().trim().length < 16) return false;
+    if (!/^https?:\/\//.test(relay)) return false;
+    return environmentBusy() === null;
+  }
   if (pairHost().trim() === "" || pairCode().trim() === "") return false;
   const portNum = Number(pairPort().trim());
   if (!Number.isFinite(portNum) || portNum <= 0 || portNum > 65535) return false;
@@ -286,8 +309,11 @@ export function canPair(): boolean {
 }
 
 export async function pairNow(onPaired: () => void, onSuccess?: () => void): Promise<void> {
-  const portNum = Number(pairPort().trim());
-  const ok = await pairLanHost(pairHost(), portNum, pairCode(), pairName());
+  const relay = pairRelayUrl().trim();
+  const ok =
+    relay !== ""
+      ? await pairRelayHost(relay, pairCode(), pairName())
+      : await pairLanHost(pairHost(), Number(pairPort().trim()), pairCode(), pairName());
   if (ok) {
     onSuccess?.();
     onPaired();
@@ -295,6 +321,7 @@ export async function pairNow(onPaired: () => void, onSuccess?: () => void): Pro
 }
 
 export function pairPageTitle(): string {
+  if (pairRelayUrl().trim() !== "") return t("mobile.machinesSheet.connectOverRelay");
   return pairFromDiscovery()
     ? pairName() || t("mobile.machinesSheet.pairHost")
     : t("mobile.machinesSheet.connectOverLan");

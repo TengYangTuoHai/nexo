@@ -28,6 +28,7 @@ pub mod httpd;
 pub mod instance;
 pub mod lan;
 pub mod pairing;
+pub mod relay;
 pub mod serve;
 pub mod session;
 pub mod tickets;

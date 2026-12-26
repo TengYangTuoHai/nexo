@@ -46,7 +46,7 @@ export type RemoteEnvironment = {
   /** How ssh reaches it: a `Host` from `~/.ssh/config`, `user@host`, or `http:<envId>`. */
   target: string;
   /** Which transport connects to this machine's daemon. */
-  transport?: "ssh" | "http";
+  transport?: "ssh" | "http" | "relay";
   forward: ForwardState;
   /** The local loopback endpoint while its forward is up. */
   endpoint: string;
@@ -258,7 +258,12 @@ function forwardOf(row: {
 }): RemoteEnvironment | null {
   if (typeof row.target !== "string" || row.target === "") return null;
   const text = (value: unknown) => (typeof value === "string" ? value : "");
-  const transport = row.transport === "http" || row.target.startsWith("http:") ? "http" : "ssh";
+  const transport =
+    row.transport === "http" || row.target.startsWith("http:")
+      ? "http"
+      : row.transport === "relay" || row.target.startsWith("relay:")
+        ? "relay"
+        : "ssh";
   return {
     target: row.target,
     transport,
@@ -349,7 +354,7 @@ export function noteEnvironmentSessionForTest(
       ...saved(),
       {
         target: id,
-        transport: id.startsWith("http:") ? "http" : "ssh",
+        transport: id.startsWith("http:") ? "http" : id.startsWith("relay:") ? "relay" : "ssh",
         forward: status === "live" ? "connected" : "idle",
         endpoint: "",
         name: label,
@@ -631,6 +636,33 @@ export async function pairLanHost(host: string, port: number, code: string, name
     const answer = parse(await native.pairHttp(host.trim(), Math.trunc(port), code.trim(), name.trim()));
     if (!answer.ok) {
       lanErr.set(answer.message ?? t("errors.lanPair", { host, port }));
+      return false;
+    }
+    const target = typeof answer.target === "string" ? answer.target : "";
+    refreshEnvironments();
+    if (target !== "") {
+      ensureSession(target);
+      void startEnvironment(target);
+    }
+    return true;
+  } catch (failure: unknown) {
+    lanErr.set(failure instanceof Error ? failure.message : String(failure));
+    return false;
+  } finally {
+    busy.set(null);
+  }
+}
+
+/** Pairs with a Nexo host through an outbound relay tunnel using its relay URL and connect code. */
+export async function pairRelayHost(relayUrl: string, code: string, name: string): Promise<boolean> {
+  if (busy() !== null) return false;
+  busy.set(relayUrl);
+  lanErr.set(null);
+  error.set(null);
+  try {
+    const answer = parse(await native.pairRelay(relayUrl.trim(), code.trim(), name.trim()));
+    if (!answer.ok) {
+      lanErr.set(answer.message ?? t("errors.relayPair"));
       return false;
     }
     const target = typeof answer.target === "string" ? answer.target : "";

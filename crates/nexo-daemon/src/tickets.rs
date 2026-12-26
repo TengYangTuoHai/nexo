@@ -77,10 +77,18 @@ impl Tickets {
         open.retain(|_, ticket| ticket.owner.as_deref() != Some(client_id));
     }
 
-    /// Drops every outstanding LAN ticket; loopback tickets stay valid.
+    /// Drops every outstanding LAN ticket; loopback and relay tickets stay valid.
     pub fn revoke_lan(&self) {
         let mut open = self.open.lock().expect("tickets lock");
-        open.retain(|_, ticket| ticket.owner.is_none());
+        open.retain(|_, ticket| {
+            ticket.owner.as_deref().is_none_or(|owner| owner == crate::relay::RELAY_OWNER)
+        });
+    }
+
+    /// Drops every outstanding relay ticket, leaving loopback and LAN tickets alone.
+    pub fn revoke_relay(&self) {
+        let mut open = self.open.lock().expect("tickets lock");
+        open.retain(|_, ticket| ticket.owner.as_deref() != Some(crate::relay::RELAY_OWNER));
     }
 
     #[must_use]

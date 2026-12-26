@@ -145,6 +145,70 @@ fn the_state_dir_falls_back_to_the_environment_and_then_home() {
 }
 
 #[test]
+fn relay_commands_configure_and_show_a_pairing_link() {
+    let harness = Harness::new("cli-relay");
+    let state = harness.state_dir().to_path_buf();
+
+    let off = json(&run(Some(&state), None, &["relay", "status", "--json"]));
+    assert_eq!(off["ok"], true);
+    assert_eq!(off["enabled"], false);
+    assert!(off["pairingUrl"].is_null());
+
+    // Enabling without a URL is refused with a readable reason.
+    let refused = run(Some(&state), None, &["relay", "enable"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", stdout(&refused));
+    assert_eq!(json(&refused)["code"], "RELAY_FAILED");
+
+    let enabled = run(
+        Some(&state),
+        None,
+        &["relay", "enable", "--url", "http://127.0.0.1:1/", "--json"],
+    );
+    assert!(enabled.status.success(), "{}", stdout(&enabled));
+    let enabled = json(&enabled);
+    assert_eq!(enabled["enabled"], true);
+    assert_eq!(enabled["serverUrl"], "http://127.0.0.1:1");
+    let code = enabled["connectCode"].as_str().expect("connect code").to_owned();
+    assert_eq!(code.len(), 64);
+    assert!(
+        enabled["pairingUrl"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("nexo://pair?relay=http%3A%2F%2F127.0.0.1%3A1&code=")),
+        "{}",
+        enabled["pairingUrl"]
+    );
+
+    let paired = json(&run(Some(&state), None, &["pair", "--json"]));
+    assert!(
+        paired["pairingUrl"]
+            .as_str()
+            .is_some_and(|url| url.contains(&code)),
+        "{}",
+        paired["pairingUrl"]
+    );
+
+    let rotated = json(&run(Some(&state), None, &["relay", "rotate", "--json"]));
+    let new_code = rotated["connectCode"].as_str().expect("rotated code");
+    assert_ne!(new_code, code);
+    assert_eq!(new_code.len(), 64);
+
+    let listed = stdout(&run(Some(&state), None, &["relay", "status"]));
+    assert!(listed.contains("Relay access: on"), "{listed}");
+    assert!(listed.contains("Relay server: http://127.0.0.1:1"), "{listed}");
+    assert!(listed.contains("Pairing link: nexo://pair?relay="), "{listed}");
+
+    let disabled = json(&run(Some(&state), None, &["relay", "disable", "--json"]));
+    assert_eq!(disabled["enabled"], false);
+    assert!(disabled["pairingUrl"].is_null());
+
+    let usage = run(Some(&state), None, &["relay"]);
+    assert_eq!(usage.status.code(), Some(64), "{}", stdout(&usage));
+    assert_eq!(json(&usage)["code"], "BAD_ARGS");
+
+    harness.shutdown();
+}
+
+#[test]
 fn a_missing_daemon_is_reported_instead_of_a_panic() {
     let scratch = Scratch::new("cli-none");
 

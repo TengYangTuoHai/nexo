@@ -6,6 +6,7 @@
 //! nexo-daemon probe   [--state-dir DIR]
 //! nexo-daemon compact [--state-dir DIR]
 //! nexo-daemon lan     status|enable|disable [--json] [--state-dir DIR]
+//! nexo-daemon relay   status|enable [--url URL] [--key KEY]|disable|rotate|import-alma [--json] [--state-dir DIR]
 //! nexo-daemon pair    [--json] [--state-dir DIR]
 //! ```
 //!
@@ -76,6 +77,7 @@ fn main() {
             Err(error) => fail("COMPACT", &error.to_string(), 1),
         },
         "lan" => run_lan(&args, &state_dir),
+        "relay" => run_relay(&args, &state_dir),
         "pair" => run_pair(&args, &state_dir),
         other => fail("BAD_ARGS", &format!("unknown action '{other}'"), 64),
     }
@@ -166,8 +168,70 @@ fn run_lan(args: &[String], state_dir: &Path) -> ! {
     }
 }
 
+fn run_relay(args: &[String], state_dir: &Path) -> ! {
+    let as_json = args.iter().any(|arg| arg == "--json");
+    let status = match args.get(1).map(String::as_str) {
+        Some("status") => admin(state_dir, "GET", httpd::RELAY_STATUS_PATH, None),
+        Some("enable") => {
+            let mut request = json!({ "enabled": true });
+            if let Some(url) = flag(args, "--url") {
+                request["serverUrl"] = Value::String(url.to_owned());
+            }
+            if let Some(key) = flag(args, "--key") {
+                request["registrationKey"] = Value::String(key.to_owned());
+            }
+            admin(state_dir, "POST", httpd::RELAY_CONFIGURE_PATH, Some(request))
+        }
+        Some("disable") => admin(
+            state_dir,
+            "POST",
+            httpd::RELAY_CONFIGURE_PATH,
+            Some(json!({ "enabled": false })),
+        ),
+        Some("rotate") => admin(
+            state_dir,
+            "POST",
+            httpd::RELAY_CONFIGURE_PATH,
+            Some(json!({ "rotateCode": true })),
+        ),
+        Some("import-alma") => match nexo_core::alma_relay::relay_request_from_alma() {
+            Ok(request) => admin(
+                state_dir,
+                "POST",
+                httpd::RELAY_CONFIGURE_PATH,
+                Some(request),
+            ),
+            Err(message) => fail("ALMA_RELAY_UNAVAILABLE", &message, 1),
+        },
+        _ => fail(
+            "BAD_ARGS",
+            "relay needs one of: status, enable [--url URL] [--key KEY], disable, rotate, import-alma",
+            64,
+        ),
+    };
+    if as_json {
+        out(status);
+    } else {
+        println!("{}", relay_status_text(&status));
+        process::exit(0)
+    }
+}
+
 fn run_pair(args: &[String], state_dir: &Path) -> ! {
     let as_json = args.iter().any(|arg| arg == "--json");
+    let relay = admin(state_dir, "GET", httpd::RELAY_STATUS_PATH, None);
+    if relay.get("enabled").and_then(Value::as_bool) == Some(true)
+        && let Some(link) = relay.get("pairingUrl").and_then(Value::as_str).map(str::to_owned)
+    {
+        if as_json {
+            let mut body = relay;
+            body["pairingUrl"] = Value::String(link);
+            out(body);
+        } else {
+            println!("{}", relay_pair_text(&relay, &link));
+            process::exit(0)
+        }
+    }
     let status = admin(state_dir, "POST", httpd::LAN_PAIR_CODE_PATH, None);
     let link = pairing::link(&status);
     if as_json {
@@ -181,6 +245,53 @@ fn run_pair(args: &[String], state_dir: &Path) -> ! {
         println!("{}", pair_text(&status, link.as_deref()));
         process::exit(0)
     }
+}
+
+fn relay_status_text(status: &Value) -> String {
+    let enabled = status.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let server = status.get("serverUrl").and_then(Value::as_str).unwrap_or("");
+    let state = status.get("state").and_then(Value::as_str).unwrap_or("stopped");
+    let mut lines = Vec::new();
+    if !enabled {
+        lines.push("Relay access: off".to_owned());
+    } else {
+        lines.push(format!("Relay access: on ({state})"));
+        lines.push(format!("Relay server: {server}"));
+        if let Some(code) = status.get("connectCode").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+            lines.push(format!("Connect code: {code}"));
+        }
+        if let Some(link) = status.get("pairingUrl").and_then(Value::as_str) {
+            lines.push(format!("Pairing link: {link}"));
+        }
+    }
+    if let Some(error) = status.get("lastError").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+        lines.push(format!("Error: {error}"));
+    }
+    lines.join("\n")
+}
+
+fn relay_pair_text(status: &Value, link: &str) -> String {
+    let name = status
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("this computer");
+    let server = status.get("serverUrl").and_then(Value::as_str).unwrap_or("");
+    let code = status.get("connectCode").and_then(Value::as_str).unwrap_or("");
+    let mut lines = vec![
+        format!("Pairing with {name} through the relay."),
+        format!("Relay server: {server}"),
+        format!("Connect code: {code}"),
+        String::new(),
+        format!("Pairing link: {link}"),
+        String::new(),
+        "On the phone: scan this code, or add a machine → Pair host → Relay.".to_owned(),
+    ];
+    if let Some(qr) = pairing::terminal_qr(link) {
+        lines.push(String::new());
+        lines.push(qr);
+    }
+    lines.join("\n")
 }
 
 /// Sends one admin request and turns every failure into this CLI's JSON error

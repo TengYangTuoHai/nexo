@@ -27,6 +27,40 @@ pub fn link(status: &Value) -> Option<String> {
     Some(format!("nexo://pair?host={host}&port={port}&code={code}"))
 }
 
+/// The relay pairing link: `nexo://pair?relay=<server>&code=<connectCode>`.
+///
+/// The phone stores the relay base URL and the connect code, then reaches this
+/// host at `<relay>/c/<code>/…`. The relay server itself sees only the code in
+/// the path (it hashes it to find this host), so the link is shown only to the
+/// person pairing their own phone.
+#[must_use]
+pub fn relay_link(server_url: &str, connect_code: &str) -> Option<String> {
+    let server_url = server_url.trim();
+    let connect_code = connect_code.trim();
+    if server_url.is_empty() || connect_code.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "nexo://pair?relay={}&code={}",
+        encode_query(server_url),
+        encode_query(connect_code)
+    ))
+}
+
+/// Percent-encodes one query value with only RFC 3986 unreserved characters left;
+/// `URLSearchParams` on the phone decodes it back to the exact URL.
+fn encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// The link as a terminal QR code: two modules per character via half blocks, with
 /// a two-module quiet zone.
 #[must_use]
@@ -93,5 +127,16 @@ mod tests {
             line.chars()
                 .all(|character| matches!(character, '█' | '▀' | '▄' | ' '))
         }));
+    }
+
+    #[test]
+    fn relay_link_round_trips_a_url_and_connect_code() {
+        let link = relay_link("https://relay.example.com:40443", "abc_DEF-123").expect("link");
+        assert_eq!(
+            link,
+            "nexo://pair?relay=https%3A%2F%2Frelay.example.com%3A40443&code=abc_DEF-123"
+        );
+        assert!(relay_link("", "abc").is_none());
+        assert!(relay_link("https://relay.example.com", "") .is_none());
     }
 }

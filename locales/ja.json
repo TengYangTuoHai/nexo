@@ -613,6 +613,36 @@
       "noDevices": "ペアリング済みデバイスはありません。",
       "revoke": "取り消す"
     },
+    "relay": {
+      "section": "リレーアクセス",
+      "enableRow": "リレー経由のリモートアクセスを許可",
+      "enableDescription": "リレーサーバーへ接続し、ペアリング済みの端末が LAN アドレスや開放ポートなしでどこからでもこのコンピュータへ接続できるようにします。",
+      "serverRow": "リレーサーバー",
+      "serverDescription": "alma-relay 互換サーバーのベース URL（http:// または https://）。",
+      "serverPlaceholder": "https://relay.example.com",
+      "saveServer": "リレーサーバーを保存",
+      "statusRow": "接続状態",
+      "state": {
+        "stopped": "オフ",
+        "connecting": "接続中…",
+        "connected": "接続済み",
+        "error": "エラー",
+        "replaced": "別のホストに置き換えられました"
+      },
+      "refresh": "更新",
+      "codeRow": "接続コード",
+      "codeDescription": "ペアリングリンクに含まれるホストの認証情報です。再生成するとペアリング済みの端末は切断されます。",
+      "newCode": "接続コードを再生成",
+      "keyRow": "登録キー",
+      "keyDescription": "任意：リレーサーバーがホスト登録に要求するキーです。",
+      "keyDescriptionSet": "登録キーは保存済みです。新しい値を入力すると置き換えます。",
+      "keyPlaceholder": "リレー登録キー",
+      "keyPlaceholderSet": "保存済み — 入力して置き換え",
+      "saveKey": "キーを保存",
+      "importRow": "Alma のリレーを使用",
+      "importDescription": "このコンピュータの Alma に設定されているセルフホストリレーサーバーと登録キーを読み込んで有効にします。",
+      "importAction": "Alma からインポート"
+    },
     "version": "バージョン",
     "channel": "チャンネル",
     "development": "開発版",
@@ -811,7 +841,10 @@
     "lanUpdate": "LAN アクセスを更新できませんでした。",
     "lanScan": "ローカルネットワークをスキャンできませんでした。",
     "lanPair": "%{host}:%{port} とペアリングできませんでした。",
-    "retryingIn": "%{ms} ミリ秒後に再試行します"
+    "retryingIn": "%{ms} ミリ秒後に再試行します",
+    "relayRead": "リレーの状態を読み取れませんでした。",
+    "relayUpdate": "リレーアクセスを更新できませんでした。",
+    "relayPair": "リレー経由でペアリングできませんでした。"
   },
   "startup": {
     "incompleteTitle": "Nexo のインストールが不完全です",
@@ -910,10 +943,10 @@
       "usage": "使用量"
     },
     "machinesSheet": {
-      "machinesFooter": "ペアリング済みの LAN ホストに HTTP で直接接続するか、SSH でマシンを追加できます。",
+      "machinesFooter": "ペアリング済み LAN ホストへ HTTP で直接、リレー経由で、または SSH で接続できます。",
       "noMachinesYet": "マシンはまだありません。",
       "nearbyLan": "近くのホスト (LAN)",
-      "nearbyFooter": "デスクトップの設定 → 環境で LAN アクセスを有効にし、ペアリングコードを生成してください。",
+      "nearbyFooter": "デスクトップの設定 → 環境で LAN アクセスを有効にしてペアリングコードを生成するか、「ホストをペアリング」でリレーサーバーと接続コードを入力してください。",
       "scanningLan": "ローカルネットワークをスキャン中…",
       "noNearbyHosts": "近くに Nexo ホストが見つかりません。",
       "scanning": "スキャン中…",
@@ -975,7 +1008,14 @@
       "statusConnected": "接続済み",
       "statusConnecting": "接続中…",
       "statusNotConnected": "未接続",
-      "statusOff": "オフ"
+      "statusOff": "オフ",
+      "relaySection": "リレー",
+      "relayFooter": "任意：リレーサーバーと接続コードを入力すると、LAN 外からもホストへ接続できます。",
+      "relayUrl": "リレーサーバー",
+      "relayUrlPlaceholder": "https://relay.example.com",
+      "connectCode": "接続コード",
+      "connectCodePlaceholder": "ホストの接続コード",
+      "connectOverRelay": "リレーで接続"
     }
   }
 }

@@ -16,6 +16,7 @@ use crate::httpd::{self, Outcome, READINESS_PATH};
 use crate::hub::Hub;
 use crate::instance;
 use crate::lan::Lan;
+use crate::relay::Relay;
 use crate::session::{self, Context};
 use crate::tickets::Tickets;
 use nexo_core::env::{CACHE_SCHEMA_VERSION, Environment, PathSource, read_cache};
@@ -114,6 +115,7 @@ pub struct Daemon {
     pub service: Arc<Service>,
     pub hub: Arc<Hub>,
     pub lan: Arc<Lan>,
+    pub relay: Arc<Relay>,
     context: Arc<Context>,
     stopping: Arc<AtomicBool>,
     accept: JoinHandle<()>,
@@ -140,6 +142,7 @@ impl Daemon {
     pub fn shutdown(self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.lan.shutdown();
+        self.relay.shutdown();
         // The sweep sleeps between passes, so it is asked to stop rather than left
         // to notice: joining it first keeps shutdown from waiting out the interval.
         let _ = self.stop_sweep.send(());
@@ -292,14 +295,24 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
     #[cfg(not(unix))]
     let _ = config.probe_login_shell;
 
+    let display_name = crate::lan::default_display_name();
     let lan = Lan::load(
         state_dir.clone(),
         environment_id.clone(),
-        crate::lan::default_display_name(),
+        display_name.clone(),
         Arc::clone(&readiness),
         Arc::clone(&context),
         Arc::clone(&tickets),
         config.lan,
+    );
+    let relay = Relay::load(
+        state_dir.clone(),
+        endpoint,
+        token.clone(),
+        display_name,
+        environment_id.clone(),
+        Arc::clone(&context),
+        Arc::clone(&tickets),
     );
 
     let accept = spawn_accept_loop(
@@ -309,6 +322,7 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         token,
         Arc::clone(&readiness),
         Arc::clone(&lan),
+        Arc::clone(&relay),
         stopping.clone(),
     );
 
@@ -319,6 +333,7 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         service,
         hub,
         lan,
+        relay,
         context,
         stopping: Arc::clone(&stopping),
         accept,
@@ -451,6 +466,7 @@ fn spawn_lock_guard(
 /// whether the daemon is stopping.
 const ACCEPT_POLL: Duration = Duration::from_millis(25);
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_accept_loop(
     listener: TcpListener,
     context: Arc<Context>,
@@ -458,6 +474,7 @@ fn spawn_accept_loop(
     token: String,
     readiness: Arc<Value>,
     lan: Arc<Lan>,
+    relay: Arc<Relay>,
     stopping: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     const MAX_PENDING_HTTP_CONNECTIONS: usize = 64;
@@ -506,6 +523,7 @@ fn spawn_accept_loop(
                     let token = token.clone();
                     let readiness = Arc::clone(&readiness);
                     let lan = Arc::clone(&lan);
+                    let relay = Arc::clone(&relay);
                     if let Err(error) = thread::Builder::new().spawn(move || {
                         struct PendingDrop(Arc<std::sync::atomic::AtomicUsize>);
                         impl Drop for PendingDrop {
@@ -523,7 +541,18 @@ fn spawn_accept_loop(
                                 return;
                             }
                         };
-                        match httpd::handle_loopback(stream, &head, &body, &token, &tickets, &readiness, Some(&lan)) {
+                        match httpd::handle_loopback(
+                            stream,
+                            &head,
+                            &body,
+                            &token,
+                            &tickets,
+                            &readiness,
+                            httpd::Admin {
+                                lan: Some(&lan),
+                                relay: Some(&relay),
+                            },
+                        ) {
                             Ok(Outcome::Answered) => {}
                             Ok(Outcome::Upgraded { stream: socket, owner }) => {
                                 drop(permit);

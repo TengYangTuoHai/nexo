@@ -55,6 +55,7 @@ import {
   pairNow,
   pairPageTitle,
   pairPort,
+  pairRelayUrl,
   reconnectMachine,
   removeMachine,
   saveMachineNow,
@@ -263,6 +264,19 @@ export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () =>
           />
         </M3Section>
 
+        <M3Section title={t("mobile.machinesSheet.relaySection")} footer={t("mobile.machinesSheet.relayFooter")}>
+          <View style={{ padding: 16 }}>
+            <M3TextField
+              testID="pair-relay"
+              label={t("mobile.machinesSheet.relayUrl")}
+              placeholder={t("mobile.machinesSheet.relayUrlPlaceholder")}
+              value={pairRelayUrl()}
+              onChange={pairRelayUrl.set}
+              mono
+            />
+          </View>
+        </M3Section>
+
         <M3Section title={t("mobile.machinesSheet.hostSection")} footer={t("mobile.machinesSheet.hostFooter")}>
           <View style={{ padding: 16, gap: 14 }}>
             <M3TextField
@@ -300,11 +314,19 @@ export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () =>
           <View style={{ padding: 16 }}>
             <M3TextField
               testID="pair-code"
-              label={t("mobile.machinesSheet.code")}
-              placeholder={t("mobile.machinesSheet.codePlaceholder")}
+              label={
+                pairRelayUrl().trim() !== ""
+                  ? t("mobile.machinesSheet.connectCode")
+                  : t("mobile.machinesSheet.code")
+              }
+              placeholder={
+                pairRelayUrl().trim() !== ""
+                  ? t("mobile.machinesSheet.connectCodePlaceholder")
+                  : t("mobile.machinesSheet.codePlaceholder")
+              }
               value={pairCode()}
               onChange={pairCode.set}
-              number
+              number={pairRelayUrl().trim() === ""}
               mono
               onSubmit={() => {
                 if (canPair()) submit();

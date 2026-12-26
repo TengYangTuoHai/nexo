@@ -11,7 +11,7 @@ Nexo runs multiple coding agents side by side across local and remote machines i
 - **Multi-agent threads** — Run Pi, DeepSeek Harness, OpenAI Codex, Claude Code, omp, ei, and Google Antigravity in a single transcript view with unified tool calls, permission prompts, plans/todos, and background jobs.
 - **Daemon-owned state** — A per-machine `nexo-daemon` owns agent processes, the durable event log, and thread projections. The UI is a thin subscriber, so threads survive window restarts and reconnect cleanly.
 - **Local & remote environments** — Connect to the local daemon and saved SSH hosts simultaneously. Each project and thread belongs to the environment whose daemon owns it.
-- **LAN & mobile pairing** — Opt-in private-network pairing via 6-digit code, `nexo://pair` deep links, or QR code scanning from mobile devices.
+- **LAN & relay mobile pairing** — Opt-in private-network pairing via 6-digit code, `nexo://pair` deep links, or QR code scanning, plus outbound relay tunnels to an `alma-relay` compatible server for remote access without an open port.
 - **Cross-platform** — Desktop (macOS, Linux, Windows) and mobile (iOS, Android) targets with signed self-updates (`release` and `preview` channels).
 
 ## Supported Agents
@@ -86,6 +86,27 @@ nexo-daemon pair           # generate a 6-digit code, link, and QR code
 ```
 
 The LAN listener accepts only private addresses (loopback, LAN, or tailnet). Scanning the printed QR code or opening the `nexo://pair?host=…&port=…&code=…` link prefills the pairing form.
+
+### Relay Remote Access
+
+The daemon can also dial out to an `alma-relay` compatible server over WebSocket, so paired phones reach it at `<relay>/c/<connectCode>/…` without a LAN address or inbound port. The host side speaks relay protocol 2 (binary frames, streamed request bodies); the phone side uses the same relay HTTPS/WSS endpoint.
+
+Alternatively, if Alma on the same computer already uses a self-hosted relay, **Settings → Environments → Relay access → Use Alma's relay** (or `nexo-daemon relay import-alma`) reads its relay server URL and registration key and enables the tunnel here.
+
+In **Settings → Environments → Relay access**, enter the relay base URL (`http://` or `https://`), optionally the relay's registration key, save, and enable the tunnel. The connect code and `nexo://pair?relay=…&code=…` pairing link are shown there; on the phone, scan the QR code or use **Connect with address** and fill the relay server and connect code. Rotating the connect code disconnects every phone paired with the old link.
+
+The same controls are available without a GUI:
+
+```sh
+nexo-daemon relay enable --url https://relay.example.com --key "$RELAY_KEY"
+nexo-daemon relay import-alma   # reuse the relay configured in Alma on this computer
+nexo-daemon relay status
+nexo-daemon pair           # relay link + QR code while relay access is enabled
+nexo-daemon relay rotate   # new connect code; old links stop working
+nexo-daemon relay disable
+```
+
+Relay traffic is encrypted in transit by HTTPS/WSS to the relay server, and the relay can see tunneled requests and WebSocket payloads; the connect code in the link is the host's credential and is stored in `relay.json` (0600).
 
 ## Architecture
 

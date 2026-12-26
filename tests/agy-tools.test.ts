@@ -5,6 +5,7 @@ function call(overrides: Partial<Parameters<typeof callRow>[0]> = {}) {
   return {
     id: "call-1",
     name: "read_file",
+    at: 1_000,
     args: { Path: "/repo/a.ts" },
     failed: false,
     running: false,

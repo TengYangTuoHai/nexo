@@ -613,6 +613,36 @@
       "noDevices": "No paired devices yet.",
       "revoke": "Revoke"
     },
+    "relay": {
+      "section": "Relay access",
+      "enableRow": "Allow remote access through a relay",
+      "enableDescription": "Dials out to a relay server so paired phones can reach this computer from anywhere without a LAN address or open port.",
+      "serverRow": "Relay server",
+      "serverDescription": "Base URL of an alma-relay compatible server (http:// or https://).",
+      "serverPlaceholder": "https://relay.example.com",
+      "saveServer": "Save relay server",
+      "statusRow": "Connection status",
+      "state": {
+        "stopped": "Off",
+        "connecting": "Connecting…",
+        "connected": "Connected",
+        "error": "Error",
+        "replaced": "Replaced by another host"
+      },
+      "refresh": "Refresh",
+      "codeRow": "Connect code",
+      "codeDescription": "Shown in the pairing link as the host's credential. Rotating it disconnects paired phones.",
+      "newCode": "New connect code",
+      "keyRow": "Registration key",
+      "keyDescription": "Optional key the relay server requires to accept a host registration.",
+      "keyDescriptionSet": "A registration key is saved. Enter a new one to replace it.",
+      "keyPlaceholder": "Relay registration key",
+      "keyPlaceholderSet": "Saved — enter to replace",
+      "saveKey": "Save key",
+      "importRow": "Use Alma's relay",
+      "importDescription": "Copy the self-hosted relay server and registration key currently configured in Alma on this computer, and enable the relay here.",
+      "importAction": "Import from Alma"
+    },
     "version": "Version",
     "channel": "Channel",
     "development": "Development",
@@ -811,7 +841,10 @@
     "lanUpdate": "Could not update LAN access.",
     "lanScan": "Could not scan the local network.",
     "lanPair": "Could not pair with %{host}:%{port}.",
-    "retryingIn": "retrying in %{ms} ms"
+    "retryingIn": "retrying in %{ms} ms",
+    "relayRead": "Could not read relay status.",
+    "relayUpdate": "Could not update relay access.",
+    "relayPair": "Could not pair through the relay."
   },
   "startup": {
     "incompleteTitle": "Nexo installation is incomplete",
@@ -910,10 +943,10 @@
       "usage": "Usage"
     },
     "machinesSheet": {
-      "machinesFooter": "Connect directly to a paired LAN host over HTTP, or add a machine over SSH.",
+      "machinesFooter": "Connect directly to a paired LAN host over HTTP, through a relay, or add a machine over SSH.",
       "noMachinesYet": "No machines yet.",
       "nearbyLan": "Nearby (LAN)",
-      "nearbyFooter": "Turn on LAN access in desktop Settings → Environments and generate a pairing code to connect without SSH.",
+      "nearbyFooter": "Turn on LAN access in desktop Settings → Environments and generate a pairing code, or fill a relay server and connect code under Pair host.",
       "scanningLan": "Scanning local network…",
       "noNearbyHosts": "No nearby Nexo hosts found.",
       "scanning": "Scanning…",
@@ -975,7 +1008,14 @@
       "statusConnected": "Connected",
       "statusConnecting": "Connecting…",
       "statusNotConnected": "Not connected",
-      "statusOff": "Off"
+      "statusOff": "Off",
+      "relaySection": "Relay",
+      "relayFooter": "Optional: fill a relay server and connect code to reach the host away from your LAN.",
+      "relayUrl": "Relay server",
+      "relayUrlPlaceholder": "https://relay.example.com",
+      "connectCode": "Connect code",
+      "connectCodePlaceholder": "Host connect code",
+      "connectOverRelay": "Connect over relay"
     }
   }
 }

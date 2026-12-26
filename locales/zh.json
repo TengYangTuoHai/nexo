@@ -613,6 +613,36 @@
       "noDevices": "暂无已配对设备。",
       "revoke": "吊销"
     },
+    "relay": {
+      "section": "中继接入",
+      "enableRow": "允许通过中继远程访问",
+      "enableDescription": "主动连接中继服务器，已配对的手机无需局域网地址或开放端口，随时都能连到这台电脑。",
+      "serverRow": "中继服务器",
+      "serverDescription": "兼容 alma-relay 的中继服务器基础地址（http:// 或 https://）。",
+      "serverPlaceholder": "https://relay.example.com",
+      "saveServer": "保存中继地址",
+      "statusRow": "连接状态",
+      "state": {
+        "stopped": "已关闭",
+        "connecting": "正在连接…",
+        "connected": "已连接",
+        "error": "出错",
+        "replaced": "已被其他主机接管"
+      },
+      "refresh": "刷新",
+      "codeRow": "连接码",
+      "codeDescription": "连接码写在配对链接里，是主机的访问凭据；重新生成后已配对的手机将断开。",
+      "newCode": "重新生成连接码",
+      "keyRow": "注册密钥",
+      "keyDescription": "可选：中继服务器要求主机注册时提供的密钥。",
+      "keyDescriptionSet": "已保存注册密钥，输入新值可替换。",
+      "keyPlaceholder": "中继注册密钥",
+      "keyPlaceholderSet": "已保存 — 输入以替换",
+      "saveKey": "保存密钥",
+      "importRow": "使用 Alma 的中继",
+      "importDescription": "读取本机 Alma 当前配置的自建中继服务器和注册密钥，并立即启用。",
+      "importAction": "从 Alma 导入"
+    },
     "version": "版本",
     "channel": "渠道",
     "development": "开发版",
@@ -811,7 +841,10 @@
     "lanUpdate": "无法更新局域网访问设置。",
     "lanScan": "无法扫描局域网。",
     "lanPair": "无法与 %{host}:%{port} 配对。",
-    "retryingIn": "将在 %{ms} 毫秒后重试"
+    "retryingIn": "将在 %{ms} 毫秒后重试",
+    "relayRead": "无法读取中继状态。",
+    "relayUpdate": "无法更新中继接入。",
+    "relayPair": "无法通过中继配对。"
   },
   "startup": {
     "incompleteTitle": "Nexo 安装不完整",
@@ -910,10 +943,10 @@
       "usage": "用量"
     },
     "machinesSheet": {
-      "machinesFooter": "可直接通过局域网 HTTP 连接已配对主机，或通过 SSH 添加设备。",
+      "machinesFooter": "可通过局域网 HTTP 直连已配对主机、通过中继连接，或通过 SSH 添加设备。",
       "noMachinesYet": "还没有设备。",
       "nearbyLan": "附近设备（局域网）",
-      "nearbyFooter": "在桌面端「设置 → 环境」中开启局域网访问并生成配对码，即可免 SSH 直连。",
+      "nearbyFooter": "在桌面端「设置 → 环境」中开启局域网访问并生成配对码，或在「配对主机」里填写中继服务器和连接码。",
       "scanningLan": "正在扫描局域网…",
       "noNearbyHosts": "未发现附近的 Nexo 主机。",
       "scanning": "扫描中…",
@@ -975,7 +1008,14 @@
       "statusConnected": "已连接",
       "statusConnecting": "正在连接…",
       "statusNotConnected": "未连接",
-      "statusOff": "已关闭"
+      "statusOff": "已关闭",
+      "relaySection": "中继",
+      "relayFooter": "可选：填写中继服务器和连接码，在局域网之外也能连接主机。",
+      "relayUrl": "中继服务器",
+      "relayUrlPlaceholder": "https://relay.example.com",
+      "connectCode": "连接码",
+      "connectCodePlaceholder": "主机连接码",
+      "connectOverRelay": "中继连接"
     }
   }
 }

@@ -82,6 +82,18 @@ import {
   revokeLanClient,
   setLanEnabled,
 } from "./lanAccess";
+import {
+  configureRelay,
+  importAlmaRelay,
+  refreshRelayStatus,
+  relayBusy,
+  relayError,
+  relayStatus,
+  rotateRelayCode,
+  saveRelayServer,
+  setRelayEnabled,
+} from "./relayAccess";
+import type { RelayState } from "./relayAccess";
 import type { EnvironmentSession, SshHost } from "./environments";
 import type { EnvironmentId } from "./threads";
 
@@ -337,6 +349,10 @@ function SettingsWindowBody(props: SettingsWindowProps) {
   const selectedSshHost = signal<string | null>(null);
   /* Which agent row currently has its inline binary-path drawer expanded. */
   const expandedAgent = signal<AgentKind | null>(null);
+  /* The relay server URL being typed, seeded from the daemon's saved value. */
+  const relayDraft = signal("");
+  /* The relay registration key being typed; never read back from the daemon. */
+  const relayKeyDraft = signal("");
 
   /* The remote environment list is native state, so it is read when its page is
    * opened rather than kept for the window's life: another window, or an ssh config
@@ -345,8 +361,13 @@ function SettingsWindowBody(props: SettingsWindowProps) {
     if (section() === "environments") {
       beginEnvironments();
       void refreshLanStatus();
+      void refreshRelayStatus().then(() => {
+        if (relayDraft() === "") relayDraft.set(relayStatus().serverUrl);
+      });
     }
   });
+
+  const relayStateLabel = (state: RelayState): string => t(`settings.relay.state.${state}`);
 
   const selectedEnvironment = () =>
     environmentSessions().find((session) => session.id === settingsEnvironment()) ?? null;
@@ -850,6 +871,171 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                 >
                   <Text testID="settings-lan-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
                     {lanError() ?? ""}
+                  </Text>
+                </View>
+              </If>
+            </SettingsSection>
+
+            <SettingsSection testID="settings-relay-section" title={t("settings.relay.section")}>
+              <SettingsRow
+                first
+                title={t("settings.relay.enableRow")}
+                description={t("settings.relay.enableDescription")}
+                control={
+                  <SettingsSwitch
+                    testID="settings-relay-toggle"
+                    accessibilityLabel={t("settings.relay.enableRow")}
+                    checked={relayStatus().enabled}
+                    disabled={relayBusy()}
+                    onChange={(checked) => void setRelayEnabled(checked)}
+                  />
+                }
+              />
+              <SettingsRow
+                title={t("settings.relay.serverRow")}
+                description={t("settings.relay.serverDescription")}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <SettingsField
+                    testID="settings-relay-url"
+                    value={relayDraft()}
+                    placeholder={t("settings.relay.serverPlaceholder")}
+                    monospace
+                    style={{ flex: 1, minWidth: 0 }}
+                    onChange={(value) => relayDraft.set(value)}
+                  />
+                  <SettingsButton
+                    testID="settings-relay-url-save"
+                    label={t("settings.relay.saveServer")}
+                    primary
+                    enabled={
+                      relayDraft().trim() !== ""
+                      && relayDraft().trim() !== relayStatus().serverUrl
+                      && !relayBusy()
+                    }
+                    onPress={() => {
+                      void saveRelayServer(relayDraft().trim()).then((ok) => {
+                        if (ok) relayDraft.set(relayStatus().serverUrl);
+                      });
+                    }}
+                  />
+                </View>
+              </SettingsRow>
+              <SettingsRow
+                title={t("settings.relay.importRow")}
+                description={t("settings.relay.importDescription")}
+                control={
+                  <SettingsButton
+                    testID="settings-relay-import-alma"
+                    label={t("settings.relay.importAction")}
+                    enabled={!relayBusy()}
+                    onPress={() => {
+                      void importAlmaRelay().then((ok) => {
+                        if (ok) relayDraft.set(relayStatus().serverUrl);
+                      });
+                    }}
+                  />
+                }
+              />
+              <SettingsRow
+                title={t("settings.relay.keyRow")}
+                description={
+                  relayStatus().registrationKeySet
+                    ? t("settings.relay.keyDescriptionSet")
+                    : t("settings.relay.keyDescription")
+                }
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <SettingsField
+                    testID="settings-relay-key"
+                    value={relayKeyDraft()}
+                    placeholder={
+                      relayStatus().registrationKeySet
+                        ? t("settings.relay.keyPlaceholderSet")
+                        : t("settings.relay.keyPlaceholder")
+                    }
+                    masked
+                    style={{ flex: 1, minWidth: 0 }}
+                    onChange={(value) => relayKeyDraft.set(value)}
+                  />
+                  <SettingsButton
+                    testID="settings-relay-key-save"
+                    label={t("settings.relay.saveKey")}
+                    enabled={relayKeyDraft().trim() !== "" && !relayBusy()}
+                    onPress={() => {
+                      void configureRelay({ registrationKey: relayKeyDraft().trim() }).then((ok) => {
+                        if (ok) relayKeyDraft.set("");
+                      });
+                    }}
+                  />
+                </View>
+              </SettingsRow>
+              <SettingsRow
+                title={t("settings.relay.statusRow")}
+                control={
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <SettingsValue value={relayStateLabel(relayStatus().state)} />
+                    <SettingsButton
+                      testID="settings-relay-refresh"
+                      label={t("settings.relay.refresh")}
+                      enabled={!relayBusy()}
+                      onPress={() => void refreshRelayStatus()}
+                    />
+                  </View>
+                }
+              />
+              <If when={relayStatus().enabled && relayStatus().connectCode !== ""}>
+                <SettingsRow
+                  title={t("settings.relay.codeRow")}
+                  description={t("settings.relay.codeDescription")}
+                  control={
+                    <SettingsButton
+                      testID="settings-relay-rotate"
+                      label={t("settings.relay.newCode")}
+                      enabled={!relayBusy()}
+                      onPress={() => void rotateRelayCode()}
+                    />
+                  }
+                >
+                  <View style={{ gap: 4 }}>
+                    <Text
+                      testID="settings-relay-code"
+                      style={{
+                        color: palette.foreground,
+                        fontSize: 12,
+                        fontFamily: "monospace",
+                      }}
+                    >
+                      {relayStatus().connectCode}
+                    </Text>
+                    <If when={relayStatus().pairingUrl !== null}>
+                      <Text
+                        testID="settings-relay-link"
+                        style={{
+                          color: palette.mutedForeground,
+                          fontSize: 11,
+                          lineHeight: 16,
+                          fontFamily: "monospace",
+                        }}
+                      >
+                        {relayStatus().pairingUrl ?? ""}
+                      </Text>
+                    </If>
+                  </View>
+                </SettingsRow>
+              </If>
+              <If when={relayError() !== null}>
+                <View
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingBottom: 11,
+                    borderTopWidth: 1,
+                    borderTopColor: palette.border,
+                    paddingTop: 10,
+                  }}
+                >
+                  <Text testID="settings-relay-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
+                    {relayError() ?? ""}
                   </Text>
                 </View>
               </If>

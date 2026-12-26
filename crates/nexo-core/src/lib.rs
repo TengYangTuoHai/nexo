@@ -67,6 +67,10 @@ pub mod omp;
 pub mod records;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod relay_url;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub mod alma_relay;
 // A phone has no ssh binary and no daemon of its own: the transport is an SSH
 // client inside this process. It is compiled for the host as well, so its pure
 // parts (accounts, validation) are tested by the same `cargo test`.
