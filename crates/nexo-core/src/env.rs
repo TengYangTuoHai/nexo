@@ -162,7 +162,7 @@ impl Environment {
             .agent_binaries
             .get(agent.as_str())
             .map(String::as_str)
-            .or_else(|| match agent {
+            .or(match agent {
                 AgentKind::Pi => self.config.pi_binary.as_deref(),
                 _ => None,
             })
