@@ -40,6 +40,12 @@ def main(target, version):
             wrapper.chmod(0o700)
             env = dict(os.environ, PATH=scratch + os.pathsep + os.environ["PATH"])
             env.pop("NEXO_STATE_DIR", None)
+            # This smoke test runs the development-profile helper as if it were the
+            # daemon bundled with a packaged app. Full debug info on a Linux build
+            # pushes that binary past the 128 MiB bundled-daemon bound, so build
+            # the helper (and the headless runner around it) without debug symbols;
+            # the release artifacts themselves are unchanged stripped builds.
+            env["CARGO_PROFILE_DEV_DEBUG"] = "0"
             (ROOT / ".nsh").mkdir(exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", suffix=".test.tsx", dir=ROOT / ".nsh") as test:
                 test.write('import { test } from "nsh/test";\n'
