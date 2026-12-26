@@ -49,7 +49,7 @@ if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   done
 fi
 docker build --pull=false --platform "$platform" \
-  --build-arg "NSH_VERSION=${NSH_VERSION:-v0.11.0}" \
+  --build-arg "NSH_VERSION=${NSH_VERSION:-v0.11.1}" \
   -t "nexo-linux-build:$arch" \
   -f "$staging/source/scripts/linux-build.Dockerfile" "$staging/source/scripts"
 container="$(docker create --platform "$platform" -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" "nexo-linux-build:$arch" \
