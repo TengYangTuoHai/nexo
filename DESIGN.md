@@ -239,6 +239,20 @@ panel errors stay where the control that caused them is.
 
 ### Settings window
 
+A control whose daemon call has a precondition does not offer the press and then refuse it:
+relay access needs a server address, so the switch stays off and the row carries the line
+saying to enter one until an address is typed or saved. Flipping the switch with an address
+typed saves and dials in the same request, so filling the field and turning the tunnel on is
+one act rather than a trip to the save button first. What the daemon refuses still arrives in
+the error line, as the sentence it sent rather than the HTTP status and JSON around it.
+
+Relay access follows Alma's Remote Access page where the two overlap. The pairing link is
+drawn as a QR code, so a phone scans the screen rather than typing the connect code; the
+picture is black on white by the encoder, because a scanner reads the code's ink and not the
+theme, and it carries its own quiet zone so no presenter paints a light card under it. The
+registration key is optional and says so: a typed key travels with the address it was typed
+beside, and a saved key can be removed.
+
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
 | Window open / close | native OS window animation | system setting |
@@ -250,6 +264,8 @@ panel errors stay where the control that caused them is.
 | Agent row hover, expand or collapse | row wash `instant` ease-out; disclosure chevron rotates `90deg` `instant` ease-in-out while the indented binary-path drawer joins or leaves with the layout commit | instant; chevron and drawer settle at rest |
 | Button hover and press | wash color `instant`; press scales by `SCALE.press`, `instant`, soft settle (hover does not grow the button) | instant |
 | Text field focus | border and focus ring, `instant`, ease-out | instant |
+| Relay access: the hint that asks for a server address appears or leaves as the address is typed, saved or imported | none: the line joins the enable row with the layout commit, so the row grows by the line it gained | same |
+| Relay access: the pairing QR picture appears when the tunnel has a link, and leaves when the code is rotated or the tunnel closes | none: the picture joins the row with the layout commit at full contrast (`fadeDuration` 0), because a code fading in cannot be scanned while it arrives | same |
 
 ### The phone & tablet
 

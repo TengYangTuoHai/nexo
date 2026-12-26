@@ -93,7 +93,7 @@ The daemon can also dial out to an `alma-relay` compatible server over WebSocket
 
 Alternatively, if Alma on the same computer already uses a self-hosted relay, **Settings → Environments → Relay access → Use Alma's relay** (or `nexo-daemon relay import-alma`) reads its relay server URL and registration key and enables the tunnel here.
 
-In **Settings → Environments → Relay access**, enter the relay base URL (`http://` or `https://`), optionally the relay's registration key, save, and enable the tunnel. The connect code and `nexo://pair?relay=…&code=…` pairing link are shown there; on the phone, scan the QR code or use **Connect with address** and fill the relay server and connect code. Rotating the connect code disconnects every phone paired with the old link.
+In **Settings → Environments → Relay access**, enter the relay base URL (`http://` or `https://`) and turn the tunnel on. The registration key is optional: fill it only if the relay asks for one when a host registers, it is saved together with the address, and a saved key can be removed again. The connect code, the `nexo://pair?relay=…&code=…` pairing link and a QR code of that link are shown there; on the phone, scan the QR code with **Scan QR code**, or use **Connect with address** and fill the relay server and connect code. Rotating the connect code disconnects every phone paired with the old link.
 
 The same controls are available without a GUI:
 
