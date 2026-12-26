@@ -17,6 +17,7 @@ libc = "0.2"
 sha2 = "0.10"
 semver = "1"
 flate2 = "1"
+qrcodegen = "1.8"
 tar = "0.4"
 tempfile = "3"
 nexo-proto = { path = "../nexo-proto" }

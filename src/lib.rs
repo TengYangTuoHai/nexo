@@ -270,6 +270,21 @@ impl Bootstrap {
             json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the Alma relay import task was cancelled")))
         }
     }
+
+    /// A pairing link as a QR code picture: a PNG `data:` URL and the picture's
+    /// edge in pixels, for the settings window to draw so a phone scans the
+    /// screen instead of typing the code. It reaches nothing, so it runs on the
+    /// caller's thread.
+    pub fn pairing_qr(&mut self, link: String, max_px: u32) -> String {
+        match nexo_core::pairing_qr::png_data_url(&link, max_px) {
+            Ok((data_url, pixels)) => json_of(serde_json::json!({
+                "ok": true,
+                "dataUrl": data_url,
+                "pixels": pixels,
+            })),
+            Err(message) => json_of(error_payload("QR_FAILED", &message)),
+        }
+    }
 }
 
 /// Environments on other machines: what is saved, and the SSH tunnel to one.
@@ -971,6 +986,10 @@ impl Bootstrap {
 
     pub async fn relay_import_alma(this: Instance<Self>) -> String {
         let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub fn pairing_qr(&mut self, _link: String, _max_px: u32) -> String {
         "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
     }
 }

@@ -88,7 +88,9 @@ import {
   refreshRelayStatus,
   relayBusy,
   relayError,
+  relayQr,
   relayStatus,
+  removeRelayKey,
   rotateRelayCode,
   saveRelayServer,
   setRelayEnabled,
@@ -368,6 +370,10 @@ function SettingsWindowBody(props: SettingsWindowProps) {
   });
 
   const relayStateLabel = (state: RelayState): string => t(`settings.relay.state.${state}`);
+  /* The address the switch would dial: what is typed, else the saved one. Until
+   * one of them exists the tunnel cannot open, so the switch waits for it rather
+   * than sending a request the daemon refuses. */
+  const relayServerReady = () => relayDraft().trim() !== "" || relayStatus().serverUrl !== "";
 
   const selectedEnvironment = () =>
     environmentSessions().find((session) => session.id === settingsEnvironment()) ?? null;
@@ -886,11 +892,32 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                     testID="settings-relay-toggle"
                     accessibilityLabel={t("settings.relay.enableRow")}
                     checked={relayStatus().enabled}
-                    disabled={relayBusy()}
-                    onChange={(checked) => void setRelayEnabled(checked)}
+                    disabled={relayBusy() || (!relayStatus().enabled && !relayServerReady())}
+                    onChange={(checked) => {
+                      /* Turning the tunnel on dials what was typed, saving the
+                       * address and key in the same request; turning it off
+                       * never saves an edit. */
+                      const typed = relayDraft().trim();
+                      const key = relayKeyDraft().trim();
+                      const savesServer = checked && typed !== "" && typed !== relayStatus().serverUrl;
+                      void setRelayEnabled(checked, savesServer ? typed : undefined, checked ? key : undefined).then((ok) => {
+                        if (!ok) return;
+                        if (savesServer) relayDraft.set(relayStatus().serverUrl);
+                        if (checked && key !== "") relayKeyDraft.set("");
+                      });
+                    }}
                   />
                 }
-              />
+              >
+                <If when={!relayStatus().enabled && !relayServerReady()}>
+                  <Text
+                    testID="settings-relay-needs-server"
+                    style={{ color: palette.mutedForeground, fontSize: 11.5, lineHeight: 16 }}
+                  >
+                    {t("settings.relay.needsServer")}
+                  </Text>
+                </If>
+              </SettingsRow>
               <SettingsRow
                 title={t("settings.relay.serverRow")}
                 description={t("settings.relay.serverDescription")}
@@ -914,8 +941,11 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                       && !relayBusy()
                     }
                     onPress={() => {
-                      void saveRelayServer(relayDraft().trim()).then((ok) => {
-                        if (ok) relayDraft.set(relayStatus().serverUrl);
+                      const key = relayKeyDraft().trim();
+                      void saveRelayServer(relayDraft().trim(), key === "" ? undefined : key).then((ok) => {
+                        if (!ok) return;
+                        relayDraft.set(relayStatus().serverUrl);
+                        if (key !== "") relayKeyDraft.set("");
                       });
                     }}
                   />
@@ -968,6 +998,14 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                       });
                     }}
                   />
+                  <If when={relayStatus().registrationKeySet}>
+                    <SettingsButton
+                      testID="settings-relay-key-remove"
+                      label={t("settings.relay.removeKey")}
+                      enabled={!relayBusy()}
+                      onPress={() => void removeRelayKey()}
+                    />
+                  </If>
                 </View>
               </SettingsRow>
               <SettingsRow
@@ -985,44 +1023,61 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                 }
               />
               <If when={relayStatus().enabled && relayStatus().connectCode !== ""}>
-                <SettingsRow
-                  title={t("settings.relay.codeRow")}
-                  description={t("settings.relay.codeDescription")}
-                  control={
-                    <SettingsButton
-                      testID="settings-relay-rotate"
-                      label={t("settings.relay.newCode")}
-                      enabled={!relayBusy()}
-                      onPress={() => void rotateRelayCode()}
-                    />
-                  }
-                >
-                  <View style={{ gap: 4 }}>
-                    <Text
-                      testID="settings-relay-code"
-                      style={{
-                        color: palette.foreground,
-                        fontSize: 12,
-                        fontFamily: "monospace",
-                      }}
+                <View>
+                  <If when={relayQr() !== null}>
+                    <SettingsRow
+                      title={t("settings.relay.qrRow")}
+                      description={t("settings.relay.qrDescription")}
                     >
-                      {relayStatus().connectCode}
-                    </Text>
-                    <If when={relayStatus().pairingUrl !== null}>
+                      <View style={{ alignItems: "center", paddingTop: 2 }}>
+                        <Image
+                          testID="settings-relay-qr"
+                          src={relayQr()?.src ?? ""}
+                          fadeDuration={0}
+                          style={{ width: relayQr()?.pixels ?? 0, height: relayQr()?.pixels ?? 0 }}
+                        />
+                      </View>
+                    </SettingsRow>
+                  </If>
+                  <SettingsRow
+                    title={t("settings.relay.codeRow")}
+                    description={t("settings.relay.codeDescription")}
+                    control={
+                      <SettingsButton
+                        testID="settings-relay-rotate"
+                        label={t("settings.relay.newCode")}
+                        enabled={!relayBusy()}
+                        onPress={() => void rotateRelayCode()}
+                      />
+                    }
+                  >
+                    <View style={{ gap: 4 }}>
                       <Text
-                        testID="settings-relay-link"
+                        testID="settings-relay-code"
                         style={{
-                          color: palette.mutedForeground,
-                          fontSize: 11,
-                          lineHeight: 16,
+                          color: palette.foreground,
+                          fontSize: 12,
                           fontFamily: "monospace",
                         }}
                       >
-                        {relayStatus().pairingUrl ?? ""}
+                        {relayStatus().connectCode}
                       </Text>
-                    </If>
-                  </View>
-                </SettingsRow>
+                      <If when={relayStatus().pairingUrl !== null}>
+                        <Text
+                          testID="settings-relay-link"
+                          style={{
+                            color: palette.mutedForeground,
+                            fontSize: 11,
+                            lineHeight: 16,
+                            fontFamily: "monospace",
+                          }}
+                        >
+                          {relayStatus().pairingUrl ?? ""}
+                        </Text>
+                      </If>
+                    </View>
+                  </SettingsRow>
+                </View>
               </If>
               <If when={relayError() !== null}>
                 <View

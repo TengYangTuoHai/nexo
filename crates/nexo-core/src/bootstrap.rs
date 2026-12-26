@@ -551,13 +551,30 @@ pub(crate) fn request_for_json(
     let status = response.lines().next().unwrap_or_default().to_owned();
     if !status.starts_with("HTTP/1.1 200") {
         let body = response.split_once("\r\n\r\n").map_or("", |parts| parts.1);
-        return Err(format!("{status}: {body}"));
+        return Err(daemon_failure(&status, body));
     }
     let body = response
         .split_once("\r\n\r\n")
         .map(|parts| parts.1)
         .ok_or_else(|| "a response without a body".to_owned())?;
     serde_json::from_str(body).map_err(|error| format!("a body that is not JSON: {error}"))
+}
+
+/// The text a failed admin call carries to the window.
+///
+/// The daemon answers a refusal with a JSON object whose `message` says what to
+/// do; that sentence is the failure, not the status line and the raw body around
+/// it. Anything else (a proxy page, a truncated answer) keeps the status and the
+/// body, because then they are all there is to go on.
+fn daemon_failure(status: &str, body: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        if let Some(message) = value.get("message").and_then(Value::as_str) {
+            if !message.trim().is_empty() {
+                return message.trim().to_owned();
+            }
+        }
+    }
+    format!("{status}: {body}")
 }
 
 fn read_descriptor(state: &Path) -> Option<Value> {
@@ -817,6 +834,25 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_refusal_carries_the_daemon_message_rather_than_the_status_line() {
+        assert_eq!(
+            daemon_failure(
+                "HTTP/1.1 400 Bad Request",
+                r#"{"ok":false,"code":"RELAY_FAILED","message":"set a relay server URL before enabling relay access"}"#
+            ),
+            "set a relay server URL before enabling relay access"
+        );
+        assert_eq!(
+            daemon_failure("HTTP/1.1 502 Bad Gateway", "<html>bad gateway</html>"),
+            "HTTP/1.1 502 Bad Gateway: <html>bad gateway</html>"
+        );
+        assert_eq!(
+            daemon_failure("HTTP/1.1 400 Bad Request", r#"{"ok":false,"code":"BAD_REQUEST"}"#),
+            "HTTP/1.1 400 Bad Request: {\"ok\":false,\"code\":\"BAD_REQUEST\"}"
+        );
+    }
 
     #[test]
     fn a_state_dir_override_beats_home() {

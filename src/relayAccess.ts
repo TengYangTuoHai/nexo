@@ -39,9 +39,20 @@ const EMPTY_STATUS: RelayStatus = {
 
 const bootstrap = new Bootstrap();
 
+/** The pairing link as the QR picture the settings window draws. */
+export type RelayQr = {
+  link: string;
+  src: string;
+  pixels: number;
+};
+
+/** The box the settings row has room for; the picture takes whole pixels per module. */
+const RELAY_QR_BOX_PX = 260;
+
 const status = signal<RelayStatus>(EMPTY_STATUS);
 const busy = signal(false);
 const error = signal<string | null>(null);
+const qr = signal<RelayQr | null>(null);
 
 export type RelayConfigRequest = {
   enabled?: boolean;
@@ -97,6 +108,11 @@ export function relayStatus(): RelayStatus {
   return status();
 }
 
+/** The QR picture of the current pairing link, or `null` while there is none. */
+export function relayQr(): RelayQr | null {
+  return qr();
+}
+
 export function relayBusy(): boolean {
   return busy();
 }
@@ -110,6 +126,31 @@ export async function refreshRelayStatus(): Promise<void> {
   if (next !== null) {
     status.set(next);
     error.set(next.lastError);
+    loadRelayQr(next.pairingUrl);
+  }
+}
+
+/**
+ * Draws the pairing link as a QR picture for the phone to scan. A picture that
+ * cannot be drawn is no failure of its own: the link stays on screen as text and
+ * can still be typed, so the window keeps the code it has and says nothing.
+ */
+function loadRelayQr(link: string | null): void {
+  if (link === null || link === "") {
+    qr.set(null);
+    return;
+  }
+  if (qr()?.link === link) return;
+  const text = bootstrap.pairingQr(link, RELAY_QR_BOX_PX);
+  try {
+    const parsed = JSON.parse(text) as { ok?: unknown; dataUrl?: unknown; pixels?: unknown };
+    qr.set(
+      parsed.ok === true && typeof parsed.dataUrl === "string" && typeof parsed.pixels === "number"
+        ? { link, src: parsed.dataUrl, pixels: parsed.pixels }
+        : null,
+    );
+  } catch {
+    qr.set(null);
   }
 }
 
@@ -122,18 +163,39 @@ export async function configureRelay(request: RelayConfigRequest): Promise<boole
     if (next === null) return false;
     status.set(next);
     error.set(next.lastError);
+    loadRelayQr(next.pairingUrl);
     return true;
   } finally {
     busy.set(false);
   }
 }
 
-export async function setRelayEnabled(enabled: boolean): Promise<boolean> {
-  return configureRelay({ enabled });
+/**
+ * Turns the tunnel on or off. A server URL and a registration key given here are
+ * saved in the same request, so the switch can dial what the person just typed
+ * instead of asking for the save buttons first.
+ */
+export async function setRelayEnabled(
+  enabled: boolean,
+  serverUrl?: string,
+  registrationKey?: string,
+): Promise<boolean> {
+  const request: RelayConfigRequest = { enabled };
+  if (serverUrl !== undefined && serverUrl !== "") request.serverUrl = serverUrl;
+  if (registrationKey !== undefined && registrationKey !== "") request.registrationKey = registrationKey;
+  return configureRelay(request);
 }
 
-export async function saveRelayServer(serverUrl: string): Promise<boolean> {
-  return configureRelay({ serverUrl });
+/** Saves the server address, and the registration key typed beside it in the same request. */
+export async function saveRelayServer(serverUrl: string, registrationKey?: string): Promise<boolean> {
+  const request: RelayConfigRequest = { serverUrl };
+  if (registrationKey !== undefined && registrationKey !== "") request.registrationKey = registrationKey;
+  return configureRelay(request);
+}
+
+/** Drops the saved registration key, so the relay is dialled without one again. */
+export async function removeRelayKey(): Promise<boolean> {
+  return configureRelay({ registrationKey: "" });
 }
 
 /** Imports the self-hosted relay server and registration key from Alma on this computer. */
@@ -146,6 +208,7 @@ export async function importAlmaRelay(): Promise<boolean> {
     if (next === null) return false;
     status.set(next);
     error.set(next.lastError);
+    loadRelayQr(next.pairingUrl);
     return true;
   } finally {
     busy.set(false);

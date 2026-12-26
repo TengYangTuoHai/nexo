@@ -85,6 +85,8 @@ pub mod remote_http;
 #[cfg(any(target_os = "ios", target_os = "android", test))]
 pub mod ssh_keys;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pairing_qr;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod private_file;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote_release;
