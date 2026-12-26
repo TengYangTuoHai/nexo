@@ -33,6 +33,27 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   expect(app.shows("id:sidebar-thread-qa-row-2 >> text:This Mac")).toBe(true);
   await app.screenshot("shots/sr-1-rows.png");
 
+  /* Pinned and in-progress rows fold under their headers, and a folded group
+   * keeps showing the thread on screen. */
+  await app.press("id:sidebar-section-pinned");
+  await app.wait(250);
+  expect(app.shows("id:sidebar-thread-qa-row-4")).toBe(false);
+  await app.screenshot("shots/sr-1a-pinned-collapsed.png");
+  await app.press("id:sidebar-section-pinned");
+  await app.wait(250);
+  expect(app.shows("id:sidebar-thread-qa-row-4")).toBe(true);
+
+  await app.press("id:sidebar-thread-qa-row-2");
+  await app.wait(250);
+  await app.press("id:sidebar-section-active");
+  await app.wait(250);
+  expect(app.shows("id:sidebar-thread-qa-row-2")).toBe(true);
+  expect(app.shows("id:sidebar-thread-qa-row-1")).toBe(false);
+  await app.screenshot("shots/sr-1b-active-collapsed.png");
+  await app.press("id:sidebar-section-active");
+  await app.wait(250);
+  expect(app.shows("id:sidebar-thread-qa-row-1")).toBe(true);
+
   /* An idle row under the pointer: the surface lifts, the title comes up to full
    * strength, and the settle control appears in the top-right slot. */
   await app.hover("id:sidebar-thread-qa-row-2");

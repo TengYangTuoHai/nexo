@@ -32,11 +32,14 @@ export type ModelPickerModelProps = {
   enabledAgents?: () => AgentKind[];
   hasThread: boolean;
   current: ThreadModel | null;
+  onPickModel: (model: CatalogModel) => void;
+  onPickLevel: (level: string) => void;
 };
 
 export function isCurrentModel(entry: CatalogModel, current: ThreadModel | null): boolean {
   if (current === null) return false;
-  return entry.provider === current.provider && entry.id === current.id;
+  return entry.provider === current.provider && entry.id === current.id
+    && (!("agent" in current) || current.agent === undefined || entry.agent === current.agent);
 }
 
 export function modelKey(model: CatalogModel): string {
@@ -79,6 +82,34 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
 
   const rows = computed(() => filterModels(offered(), query()));
 
+  /* A draft's thinking section belongs to the route in view: its current model
+   * when that row is here, otherwise the first row shown. Switching to DSH's
+   * rail therefore offers DSH's declared levels before a model has been picked
+   * or a turn sent, and picking a level for another route picks that route too,
+   * because the level belongs to it. */
+  const draftRouteInView = (): CatalogModel | null => {
+    if (props.hasThread) return null;
+    const list = rows();
+    if (list.length === 0) return null;
+    if (props.current !== null) {
+      const current = props.current;
+      const selected = list.find((entry) => isCurrentModel(entry, current));
+      if (selected !== undefined) return selected;
+    }
+    return list[0] ?? null;
+  };
+
+  const routeInViewIsCurrent = (): boolean => {
+    const target = draftRouteInView();
+    return target !== null && isCurrentModel(target, props.current);
+  };
+
+  const pickLevel = (level: string): void => {
+    const target = draftRouteInView();
+    if (target !== null && !isCurrentModel(target, props.current)) props.onPickModel(target);
+    props.onPickLevel(level);
+  };
+
   const thinkingLevels = computed<{ levels: string[]; note: ThinkingNote | null }>(() => {
     if (props.hasThread) {
       const live = availableThinkingLevels();
@@ -87,8 +118,8 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
       if (declared !== null && declared.length > 0) return { levels: [], note: "loading" };
       return { levels: [], note: catalogFetching() ? "loading" : "none" };
     }
-    const declared = declaredLevels(props.current);
-    if (declared === null) return { levels: [], note: "afterFirstTurn" };
+    const declared = declaredLevels(draftRouteInView() ?? props.current);
+    if (declared === null) return { levels: [], note: catalogFetching() ? "loading" : "afterFirstTurn" };
     return { levels: declared, note: declared.length === 0 ? "none" : null };
   });
 
@@ -155,6 +186,9 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
     searchingAllAgents,
     offered,
     rows,
+    draftRouteInView,
+    routeInViewIsCurrent,
+    pickLevel,
     thinkingLevels,
     railProblem,
     emptyMessage,

@@ -182,7 +182,15 @@ the input. The row does not morph while the input method is composing — a
 phone's dictation arrives as composing text — so the switch to the card waits
 for the composition to end, and the caret and keyboard stay where they were.
 The model's name and thinking level are the logo's accessible name and tooltip
-in that row.
+in that row. The compact field is one line high and the row centers it, because
+NSH Android aligns multiline fields to their top even when asked to center;
+Android's compact agent-logo option carries right padding so the circle keeps a
+clear gutter from the action rather than sharing its edge.
+
+A draft's model picker offers thinking levels for the route in view: its chosen
+model when that row is listed, otherwise the first route shown. Choosing a level
+for a route that is not yet the draft's model also chooses that route, because
+the levels belong to the route and the first prompt inherits both.
 
 When the thread has a todo list, Harness's todo dock sits above the composer:
 a checklist lead, the title, a progress line counting completed, in-progress and
@@ -264,7 +272,7 @@ the device's own navigation already carries the motion.
 | Open a thread, draft, settings, machines, SSH keys, changes, scripts or search page, or go back | iOS: native UIKit push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |
 | iPad / Android tablet: collapse or expand the left thread list pane | `LayoutAnimation` for that commit, `base`, ease-in-out | `duration()` gives 0; the pane jumps |
 | Back inside a multi-page contextual modal sheet (model picker, new thread) | the body swaps back to the previous page in place, with no transition | same |
-| Expand or collapse Settled / Archived shelves on the thread list | rows arrive or leave with the layout commit; no per-row wave | same |
+| Fold or unfold Pinned, In progress, Working, Settled or Archived rows under their section headers | rows arrive or leave with the layout commit; no per-row wave | same |
 | Long-press a thread row for its context menu | iOS: native `UIContextMenuInteraction`; Android: native popup menu with template icons | system reduced motion |
 | Press a list row, chip, top-bar action or button | iOS: opacity dim on press (plus restrained `Haptics.selection()` on segment, picker, or filter changes); Android: native Material ripple (`android.ripple`) | system reduced motion |
 | Open or close a Settings picker (theme, text size, language, Android update channel) | NSH `Select` bottom sheet slides from the bottom edge while the scrim fades; choosing an option dismisses the sheet and updates the trailing value in place | appears and leaves at rest; no slide or fade |

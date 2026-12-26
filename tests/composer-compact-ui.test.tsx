@@ -29,6 +29,7 @@ test("a phone's composer is one pill line until the draft needs a second", async
     const attach = rect(app, "id:composer-attach");
     const input = rect(app, "id:composer-input");
     const model = rect(app, "id:model-control");
+    const logo = rect(app, "id:model-logo");
     const send = rect(app, "id:composer-send");
     expect(card.height).toBeLessThanOrEqual(52);
     /* The input is the card's own field: its frame spans the row in both
@@ -42,6 +43,12 @@ test("a phone's composer is one pill line until the draft needs a second", async
       expect(send.x - (model.x + model.width)).toBeGreaterThanOrEqual(5);
     }
     expect(send.x + send.width).toBeLessThanOrEqual(card.x + card.width + 1);
+    /* Android's compact agent circle carries right padding, leaving a visible
+     * gutter between it and the action. */
+    expect(send.x - (logo.x + logo.width)).toBeGreaterThanOrEqual(5.5);
+    /* One line of text, centered in the pill by the row around it. */
+    expect(input.height).toBeLessThanOrEqual(24);
+    expect(Math.abs((input.y + input.height / 2) - (card.y + card.height / 2))).toBeLessThanOrEqual(1);
     expect(Math.abs((attach.y + attach.height / 2) - (input.y + input.height / 2))).toBeLessThanOrEqual(2);
     expect(Math.abs((model.y + model.height / 2) - (input.y + input.height / 2))).toBeLessThanOrEqual(2);
     expect(Math.abs((send.y + send.height / 2) - (input.y + input.height / 2))).toBeLessThanOrEqual(2);

@@ -841,6 +841,10 @@ function Sidebar(props: { openMessageSearch: () => void }) {
   const settled = () => view().settled;
   const settledListed = () => settled().listed;
   const archived = () => view().archived;
+  /* The top groups open by default and remember the person's own folds, as the
+   * Working, Settled and Archived shelves do. */
+  const pinnedShelfOpen = signal(true);
+  const activeShelfOpen = signal(true);
   /** A collapsed shelf still shows the thread you are looking at. */
   const routeRow = (shells: ThreadShell[]) => shells.filter((shell) => shell.id === activeThreadId());
   const pinnedRows = () => (pinnedShelfOpen() ? pinned() : routeRow(pinned()));

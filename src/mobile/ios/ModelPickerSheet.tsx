@@ -72,7 +72,7 @@ export type IosModelPickerSheetProps = {
 export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
   const insets = safeAreaInsets();
   const model = createModelPickerModel(props);
-  const { page, query, rail, visibleAgents, rows, thinkingLevels, emptyMessage, sectionTitle, supportingLabel, currentModelLabel, title } = model;
+  const { page, query, rail, visibleAgents, rows, routeInViewIsCurrent, pickLevel, thinkingLevels, emptyMessage, sectionTitle, supportingLabel, currentModelLabel, title } = model;
 
   const subtitle = (): string | undefined => {
     if (page() !== "models") return undefined;
@@ -180,7 +180,7 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, padding: 12 }}>
                         <Each of={thinkingLevels().levels} key={(level) => level}>
                           {(level) => {
-                            const selected = () => props.currentLevel === level();
+                            const selected = () => routeInViewIsCurrent() && props.currentLevel === level();
                             return (
                               <Button
                                 testID={`thinking-level-${level()}`}
@@ -188,7 +188,7 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                                 selected={selected()}
                                 onPress={() => {
                                   hapticSelection();
-                                  props.onPickLevel(level());
+                                  pickLevel(level());
                                 }}
                                 activeStyle={{ opacity: 0.55 }}
                                 style={{

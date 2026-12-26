@@ -84,6 +84,8 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
     rail,
     visibleAgents,
     rows,
+    routeInViewIsCurrent,
+    pickLevel,
     thinkingLevels,
     railProblem,
     emptyMessage,
@@ -283,13 +285,13 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 10 }}>
                       <Each of={thinkingLevels().levels} key={(level) => level}>
                         {(level) => {
-                          const selected = () => props.currentLevel === level();
+                          const selected = () => routeInViewIsCurrent() && props.currentLevel === level();
                           return (
                             <M3FilterChip
                               testID={`thinking-level-${level()}`}
                               label={thinkingLevelLabel(level())}
                               selected={selected()}
-                              onPress={() => props.onPickLevel(level())}
+                              onPress={() => pickLevel(level())}
                             />
                           );
                         }}
