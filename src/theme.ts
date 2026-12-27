@@ -87,6 +87,11 @@ export const palette = {
   get input() { return token("input"); },
   get ring() { return token("ring"); },
 
+  /** The composer's custom caret: the primary colour, shifted in OKLCH in the
+   * light appearance so it reads as a caret on white, and its trail. */
+  get caret() { return token("caret"); },
+  get caretTrail() { return token("caret-trail"); },
+
   get sidebar() { return token("sidebar"); },
   get sidebarForeground() { return token("sidebar-foreground"); },
   get sidebarMutedForeground() { return token("sidebar-muted-foreground"); },

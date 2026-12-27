@@ -18,6 +18,7 @@ import { t } from "nsh/i18n";
 import { android, ios, mobile, pointerHover } from "./platform";
 import { iosTheme, m3, palette, withAlpha } from "./theme";
 import { EASE, EASE_NATIVE, MOTION, duration } from "./motion";
+import { ComposerCaret, createComposerCaret } from "./composerCaret";
 import { ModelEffort } from "./modelPicker";
 import {
   PermissionsMenuItems,
@@ -740,6 +741,12 @@ function ComposerModelLogo() {
 export function Composer(props: { autoFocus?: boolean }) {
   let card: ViewRef | null = null;
   let input: ViewRef | null = null;
+  /* The composer's custom caret, as Alma's composer draws one: a bar over the
+   * input with a snap, a glide, a trail and a blink that rests. A phone keeps
+   * the system caret, whose selection handles and dictation belong to the
+   * keyboard. */
+  const customCaret = !mobile;
+  const caret = customCaret ? createComposerCaret(14) : null;
   let lastFocusRequest = focusComposerRequest();
   effect(() => {
     const request = focusComposerRequest();
@@ -1063,63 +1070,80 @@ export function Composer(props: { autoFocus?: boolean }) {
               </Each>
             </View>
           </If>
-          <Input
-            testID="composer-input"
-            ref={(node) => { input = node; }}
-            readonly={projectActionBusy() || permissionsMenu() === "composer"}
-            value={draft()}
-            onChange={(event) => {
-              changeComposerDraft(event.value);
-              historyIndex.set(null);
-              writingInComposer();
-            }}
-            onPaste={(event) => {
-              admitDraftImages(event.files);
-              admitDraftFiles(event.files);
-              if (event.uris.length > 0) void admitDroppedAttachments({ uris: event.uris });
-            }}
-            onSubmit={() => dispatchPrompt(false)}
-            /* The text field is a native view that takes its own presses, so a tap
-             * on it is the input's focus, never a press a popover over it hears. */
-            onFocus={writingInComposer}
-            onCompositionChange={(event) => {
-              if (event.composing) {
-                /* The layout the row has now is the one the composition keeps. */
-                if (pinnedCompact === null) pinnedCompact = desiredCompact();
-                composing.set(true);
-              } else if (composing()) {
-                pinnedCompact = null;
-                composing.set(false);
-              }
-            }}
-            placeholder={t("composer.askAnything")}
-            multiline
-            submitBehavior="submit"
-            autoFocus={props.autoFocus ?? true}
-            style={{
-              width: "100%",
-              /* A compact field is its one line and the row centers that line
-               * vertically. NSH Android draws multiline text from the field's top
-               * even with `textAlignVertical`, so a pill-height field would put the
-               * glyphs above the pill's centre. */
-              minHeight: compactComposer() ? COMPACT_LINE_HEIGHT : ios ? 36 : MIN_EDITOR_HEIGHT,
-              maxHeight: compactComposer() ? COMPACT_LINE_HEIGHT : MAX_EDITOR_HEIGHT,
-              paddingTop: compactComposer() ? 0 : ios ? 2 : 4,
-              paddingBottom: compactComposer() ? 0 : ios ? 2 : 4,
-              paddingLeft: compactComposer() ? COMPACT_INPUT_LEFT : (ios ? 14 : 16) + (ios ? 2 : 4),
-              paddingRight: compactComposer() ? COMPACT_INPUT_RIGHT : (ios ? 14 : 16) + (ios ? 2 : 4),
-              color: ios ? iosTheme.label : palette.foreground,
-              placeholderColor: ios ? iosTheme.tertiaryLabel : palette.placeholder,
-              caretColor: ios ? iosTheme.accent : palette.primary,
-              fontSize: ios ? 16 : 14,
-              /* Android puts extra lineHeight leading below the glyphs, so leaving
-               * it unset in the compact pill lets the row centre the text on the
-               * font's own metrics instead of riding high. */
-              lineHeight: compactComposer() && android ? undefined : ios ? 22 : EDITOR_LINE_HEIGHT,
-              backgroundColor: "transparent",
-              borderWidth: 0,
-            }}
-          />
+          <View style={{ position: "relative", width: "100%" }}>
+            <Input
+              testID="composer-input"
+              ref={(node) => { input = node; }}
+              readonly={projectActionBusy() || permissionsMenu() === "composer"}
+              value={draft()}
+              /* The custom caret takes the native one's place once it is placed:
+               * a desktop draws its own, and keeps the system caret until the
+               * platform first says where the caret is; a phone keeps the
+               * system's throughout. */
+              caret={caret === null || caret.placement() === null}
+              onChange={(event) => {
+                const before = draft();
+                changeComposerDraft(event.value);
+                historyIndex.set(null);
+                writingInComposer();
+                caret?.textChanged(before, event.value);
+              }}
+              onPaste={(event) => {
+                admitDraftImages(event.files);
+                admitDraftFiles(event.files);
+                if (event.uris.length > 0) void admitDroppedAttachments({ uris: event.uris });
+              }}
+              onSubmit={() => dispatchPrompt(false)}
+              /* The text field is a native view that takes its own presses, so a tap
+               * on it is the input's focus, never a press a popover over it hears. */
+              onFocus={() => {
+                writingInComposer();
+                caret?.focus();
+              }}
+              onBlur={() => caret?.blur()}
+              onSelectionChange={(event) => caret?.selectionChanged(event.start, event.end)}
+              onCaretMove={(event) => caret?.caretMoved(event.bounds)}
+              onPressDown={() => caret?.pointerPressed()}
+              onCompositionChange={(event) => {
+                if (event.composing) {
+                  /* The layout the row has now is the one the composition keeps. */
+                  if (pinnedCompact === null) pinnedCompact = desiredCompact();
+                  composing.set(true);
+                } else if (composing()) {
+                  pinnedCompact = null;
+                  composing.set(false);
+                }
+              }}
+              placeholder={t("composer.askAnything")}
+              multiline
+              submitBehavior="submit"
+              autoFocus={props.autoFocus ?? true}
+              style={{
+                width: "100%",
+                /* A compact field is its one line and the row centers that line
+                 * vertically. NSH Android draws multiline text from the field's top
+                 * even with `textAlignVertical`, so a pill-height field would put the
+                 * glyphs above the pill's centre. */
+                minHeight: compactComposer() ? COMPACT_LINE_HEIGHT : ios ? 36 : MIN_EDITOR_HEIGHT,
+                maxHeight: compactComposer() ? COMPACT_LINE_HEIGHT : MAX_EDITOR_HEIGHT,
+                paddingTop: compactComposer() ? 0 : ios ? 2 : 4,
+                paddingBottom: compactComposer() ? 0 : ios ? 2 : 4,
+                paddingLeft: compactComposer() ? COMPACT_INPUT_LEFT : (ios ? 14 : 16) + (ios ? 2 : 4),
+                paddingRight: compactComposer() ? COMPACT_INPUT_RIGHT : (ios ? 14 : 16) + (ios ? 2 : 4),
+                color: ios ? iosTheme.label : palette.foreground,
+                placeholderColor: ios ? iosTheme.tertiaryLabel : palette.placeholder,
+                caretColor: ios ? iosTheme.accent : palette.primary,
+                fontSize: ios ? 16 : 14,
+                /* Android puts extra lineHeight leading below the glyphs, so leaving
+                 * it unset in the compact pill lets the row centre the text on the
+                 * font's own metrics instead of riding high. */
+                lineHeight: compactComposer() && android ? undefined : ios ? 22 : EDITOR_LINE_HEIGHT,
+                backgroundColor: "transparent",
+                borderWidth: 0,
+              }}
+            />
+            {caret === null ? null : <ComposerCaret controller={caret} />}
+          </View>
         </View>
 
         <View
