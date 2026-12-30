@@ -92,7 +92,7 @@ export function caretTypedMove(
 ): CaretMoveKind {
   const delta = runeCount(newText) - runeCount(oldText);
   const small = delta !== 0 && delta >= -CARET_PREDICT_MAX && delta <= CARET_PREDICT_MAX;
-  const fast = sinceLastInputMs !== null && sinceLastInputMs > 0 && sinceLastInputMs < CARET_FAST_TYPING_MS;
+  const fast = sinceLastInputMs !== null && sinceLastInputMs >= 0 && sinceLastInputMs < CARET_FAST_TYPING_MS;
   const lines = breakCount(oldText) !== breakCount(newText);
   if (fast && small && !lines) return "typed";
   if (delta < 0) return "key";

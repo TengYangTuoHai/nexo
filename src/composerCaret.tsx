@@ -14,7 +14,7 @@
  * presses, so a click falls through to the input, whose `onPressDown` the
  * controller hears. */
 
-import { cleanup, createAnimatedValue, Easing, effect, signal, View } from "nsh";
+import { cleanup, createAnimatedValue, Easing, effect, fontScale, signal, View } from "nsh";
 import type { CaretEvent, JSX } from "nsh";
 import {
   CARET_BLINK_FRAME_RATE,
@@ -59,6 +59,14 @@ export interface CaretTrailBox {
   right: boolean;
 }
 
+/** Where the current move started from, so a provisional AppKit `caretMoved`
+ * reclassified by a following `textChanged` can still glide from the real start. */
+export interface CaretMoveOrigin {
+  x: number;
+  y: number;
+  reclassified: boolean;
+}
+
 /** What the input's events tell the caret. The composer feeds it from the
  * `<Input>`'s own handlers. The platforms report the text change and the caret
  * move in either order (AppKit's selection notification can come before the
@@ -69,6 +77,9 @@ export interface ComposerCaretController {
   focus(): void;
   /** The input lost the focus. */
   blur(): void;
+  /** Clears cached placement and motion state after programmatic draft or thread
+   * changes so the next placement snaps cleanly with no phantom trail. */
+  reset(): void;
   /** The text changed (from `oldText` to `newText`). */
   textChanged(oldText: string, newText: string): void;
   /** The selection changed; a selection hides the caret. */
@@ -83,6 +94,8 @@ export interface ComposerCaretController {
   /** How the last move went: snap, a predicted keystroke, a caret key or the
    * pointer. */
   kind(): CaretMoveKind;
+  /** Origin of the latest move when it moved from a prior placement. */
+  moveOrigin(): CaretMoveOrigin | null;
   /** The trails still fading out. */
   trails(): readonly CaretTrailBox[];
   /** A trail finished fading: it leaves the list. */
@@ -96,39 +109,60 @@ export interface ComposerCaretController {
  * arrive (the platform reports the two in separate events of one turn). */
 const TEXT_AFTER_MOVE_MS = 200;
 
+interface RawPlacement {
+  x: number;
+  lineY: number;
+  lineHeight: number;
+}
+
 interface LastMove {
   fromX: number | null;
   fromY: number | null;
   toX: number;
   toY: number;
+  toRaw: RawPlacement;
   kind: CaretMoveKind;
   at: number;
   trailId: number | null;
+  prevTrailAt: number;
+  /** True only when `caretMoved` fired without a preceding `textChanged`
+   * (AppKit ordering), so a later keystroke's `textChanged` can never steal an
+   * already-matched move. */
+  provisional: boolean;
 }
 
 /** The caret's state, fed by the input's events. One per composer input. */
 export function createComposerCaret(fontSize: number): ComposerCaretController {
   const focused = signal(false);
   const selecting = signal(false);
-  const placement = signal<CaretPlacement | null>(null);
+  const rawPlacement = signal<RawPlacement | null>(null);
   const kind = signal<CaretMoveKind>("snap");
   const trailList = signal<CaretTrailBox[]>([]);
   const revision = signal(0);
 
   let lastInputAt: number | null = null;
   let lastPressAt: number | null = null;
-  let pending: CaretMoveKind | null = null;
+  let pending: { kind: CaretMoveKind; at: number } | null = null;
   let placedX: number | null = null;
   let placedY: number | null = null;
   let lastMove: LastMove | null = null;
+  let origin: CaretMoveOrigin | null = null;
   let nextTrailId = 1;
   let lastTrailAt = -Infinity;
 
   const now = () => Date.now();
   const bump = () => revision.update((value) => value + 1);
-  const height = CARET_HEIGHT_EM * fontSize;
+  const caretHeight = () => CARET_HEIGHT_EM * fontSize * fontScale();
+  const placeFrom = (raw: RawPlacement): CaretPlacement => {
+    const height = caretHeight();
+    return {
+      x: raw.x,
+      y: raw.lineY + (raw.lineHeight - height) / 2,
+      height,
+    };
+  };
 
-  const addTrail = (fromX: number, toX: number, y: number): number | null => {
+  const addTrail = (fromX: number, toX: number, y: number, height: number): number | null => {
     if (duration(CARET_TRAIL_MS) <= 0) return null;
     const at = now();
     if (at - lastTrailAt < CARET_TRAIL_MIN_GAP_MS) return null;
@@ -152,22 +186,57 @@ export function createComposerCaret(fontSize: number): ComposerCaretController {
     trailList.update((list) => list.filter((trail) => trail.id !== id));
   };
 
-  /** Puts the caret at `(x, y)` moving `how`: a trail for a same-line key or
+  const clearPlacementState = () => {
+    rawPlacement.set(null);
+    placedX = null;
+    placedY = null;
+    pending = null;
+    lastPressAt = null;
+    lastMove = null;
+    origin = null;
+    selecting.set(false);
+    trailList.set([]);
+    kind.set("snap");
+  };
+
+  /** Puts the caret at `raw` moving `how`: a trail for a same-line key or
    * pointer move, and the new placement. A move that changes the line snaps,
    * whatever the kind was. */
-  const applyMove = (fromX: number | null, fromY: number | null, x: number, y: number, how: CaretMoveKind): LastMove => {
+  const applyMove = (
+    fromX: number | null,
+    fromY: number | null,
+    raw: RawPlacement,
+    how: CaretMoveKind,
+    reclassified = false,
+    provisional = false,
+  ): LastMove => {
+    const placed = placeFrom(raw);
+    const { x, y, height } = placed;
     const sameLine = fromY !== null && Math.abs(y - fromY) < 0.5;
     const settled: CaretMoveKind = fromY !== null && !sameLine ? "snap" : how;
+    const prevTrailAt = lastTrailAt;
     let trailId: number | null = null;
     if (sameLine && fromX !== null && (settled === "key" || settled === "pointer")) {
-      trailId = addTrail(fromX, x, y);
+      trailId = addTrail(fromX, x, y, height);
     }
     placedX = x;
     placedY = y;
+    origin = fromX !== null && fromY !== null ? { x: fromX, y: fromY, reclassified } : null;
     kind.set(settled);
-    placement.set({ x, y, height });
+    rawPlacement.set(raw);
     bump();
-    return { fromX, fromY, toX: x, toY: y, kind: settled, at: now(), trailId };
+    return {
+      fromX,
+      fromY,
+      toX: x,
+      toY: y,
+      toRaw: raw,
+      kind: settled,
+      at: now(),
+      trailId,
+      prevTrailAt,
+      provisional: provisional && settled !== "snap",
+    };
   };
 
   return {
@@ -177,6 +246,11 @@ export function createComposerCaret(fontSize: number): ComposerCaretController {
     },
     blur() {
       focused.set(false);
+      clearPlacementState();
+      bump();
+    },
+    reset() {
+      clearPlacementState();
       bump();
     },
     textChanged(oldText, newText) {
@@ -186,22 +260,26 @@ export function createComposerCaret(fontSize: number): ComposerCaretController {
       const how = caretTypedMove(oldText, newText, since);
       /* The caret move may have arrived before the text change: reclassify
        * that move with what the text says it was. A predicted keystroke
-       * drops the trail the provisional move left and snaps. */
+       * drops the trail the provisional move left and snaps; a slow keystroke
+       * or paste restores `lastTrailAt` so the reclassified trail is not
+       * throttled by the provisional one it replaced. */
       if (
         lastMove !== null &&
-        lastMove.kind !== "snap" &&
+        lastMove.provisional &&
         at - lastMove.at <= TEXT_AFTER_MOVE_MS &&
         lastMove.toX === placedX &&
         lastMove.toY === placedY
       ) {
         if (lastMove.kind !== how) {
           dropTrail(lastMove.trailId);
-          lastMove = applyMove(lastMove.fromX, lastMove.fromY, lastMove.toX, lastMove.toY, how);
+          lastTrailAt = lastMove.prevTrailAt;
+          lastMove = applyMove(lastMove.fromX, lastMove.fromY, lastMove.toRaw, how, true, false);
         } else {
+          lastMove = { ...lastMove, provisional: false };
           bump();
         }
       } else {
-        pending = how;
+        pending = { kind: how, at };
         bump();
       }
     },
@@ -214,6 +292,8 @@ export function createComposerCaret(fontSize: number): ComposerCaretController {
         placedX = null;
         placedY = null;
         pending = null;
+        lastMove = null;
+        origin = null;
       }
       bump();
     },
@@ -222,30 +302,40 @@ export function createComposerCaret(fontSize: number): ComposerCaretController {
       if (!focused()) return;
       /* A platform that could not place the caret reports an empty box. */
       if (bounds.size.width <= 0 && bounds.size.height <= 0) return;
-      const x = bounds.origin.x;
-      const y = bounds.origin.y + (bounds.size.height - height) / 2;
+      const raw: RawPlacement = {
+        x: bounds.origin.x,
+        lineY: bounds.origin.y,
+        lineHeight: bounds.size.height,
+      };
       let how: CaretMoveKind;
+      let provisional = false;
       if (placedX === null || placedY === null) {
         how = "snap";
-      } else if (pending !== null) {
-        how = pending;
+      } else if (pending !== null && at - pending.at <= TEXT_AFTER_MOVE_MS) {
+        how = pending.kind;
       } else {
         /* The text change may still be on its way: classify by position for
          * now, and let `textChanged` reclassify the move if it says so. */
         how = caretPointerMove(lastPressAt === null ? null : at - lastPressAt);
+        provisional = true;
       }
       pending = null;
       if (how === "key" || how === "pointer") lastPressAt = null;
-      lastMove = applyMove(placedX, placedY, x, y, how);
+      lastMove = applyMove(placedX, placedY, raw, how, false, provisional);
     },
     pointerPressed() {
       lastPressAt = now();
     },
     placement() {
-      return focused() && !selecting() ? placement() : null;
+      if (!focused() || selecting()) return null;
+      const raw = rawPlacement();
+      return raw === null ? null : placeFrom(raw);
     },
     kind() {
       return kind();
+    },
+    moveOrigin() {
+      return origin;
     },
     trails() {
       return trailList();
@@ -410,10 +500,14 @@ export function ComposerCaret(props: { controller: ComposerCaretController }): J
       return;
     }
     const how = controller.kind();
-    const sameLine = drawnX !== null && drawnY !== null && Math.abs(box.y - drawnY) < 0.5;
+    const moveOrigin = controller.moveOrigin();
+    const reclassified = moveOrigin !== null && moveOrigin.reclassified;
+    const sameLine = reclassified
+      ? Math.abs(box.y - moveOrigin.y) < 0.5
+      : drawnX !== null && drawnY !== null && Math.abs(box.y - drawnY) < 0.5;
     const ms = duration(CARET_GLIDE_MS);
-    const from = glideNow();
-    if (sameLine && drawnX !== null && how === "pointer" && from !== box.x && ms > 0) {
+    const from = reclassified ? moveOrigin.x : glideNow();
+    if (sameLine && (reclassified || drawnX !== null) && how === "pointer" && from !== box.x && ms > 0) {
       /* The bar is laid at its new x at once and the transform carries the
        * offset from where it was drawn to zero: Alma's 120ms transition, run
        * natively. A glide already running is caught where it is, as Alma's

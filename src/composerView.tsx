@@ -747,6 +747,23 @@ export function Composer(props: { autoFocus?: boolean }) {
    * keyboard. */
   const customCaret = !mobile;
   const caret = customCaret ? createComposerCaret(14) : null;
+  /* Programmatic draft swaps (send, history recall, `/`/`@` completion, thread
+   * switch) replace `value` without firing `Input.onChange`. Reset the custom
+   * caret when `draft()` or `activeThreadId()` changes outside `onChange` so
+   * the caret snaps cleanly to the new position instead of firing a bogus trail. */
+  let lastInputDraft = draft();
+  let lastCaretThread = activeThreadId();
+  if (caret !== null) {
+    effect(() => {
+      const currentDraft = draft();
+      const currentThread = activeThreadId();
+      if (currentThread !== lastCaretThread || currentDraft !== lastInputDraft) {
+        lastCaretThread = currentThread;
+        lastInputDraft = currentDraft;
+        caret.reset();
+      }
+    });
+  }
   let lastFocusRequest = focusComposerRequest();
   effect(() => {
     const request = focusComposerRequest();
@@ -1083,6 +1100,7 @@ export function Composer(props: { autoFocus?: boolean }) {
               caret={caret === null || caret.placement() === null}
               onChange={(event) => {
                 const before = draft();
+                lastInputDraft = event.value;
                 changeComposerDraft(event.value);
                 historyIndex.set(null);
                 writingInComposer();

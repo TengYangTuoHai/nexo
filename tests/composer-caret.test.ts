@@ -10,9 +10,12 @@ import {
   caretTrail,
   caretTypedMove,
 } from "../src/caretMotion";
+import { createComposerCaret } from "../src/composerCaret";
 
 test("a fast, small keystroke is predicted and snaps with no trail", () => {
   expect(caretTypedMove("a", "ab", 40)).toBe("typed");
+  /* Burst events in the same millisecond (IME / fast repeat) are still predicted. */
+  expect(caretTypedMove("a", "ab", 0)).toBe("typed");
   /* An input method commits two characters at once: still predicted. */
   expect(caretTypedMove("", "你好", CARET_FAST_TYPING_MS - 1)).toBe("typed");
   /* A surrogate pair is one code point, as the text system counts it. */
@@ -57,4 +60,35 @@ test("a trail fills the gap between the two carets, capped, shrinking toward the
   /* A move too short to read as one leaves no trail. */
   expect(caretTrail(10, 11)).toBe(null);
   expect(caretTrail(10, 10)).toBe(null);
+});
+
+test("reclassifying AppKit caret-before-text preserves trail and glide origin, and blur resets stale state", () => {
+  const caret = createComposerCaret(14);
+  const boxAt = (x: number) => ({ origin: { x, y: 10 }, size: { width: 2, height: 20 } });
+
+  caret.focus();
+  caret.caretMoved(boxAt(10));
+  expect(caret.placement()?.x).toBe(10);
+
+  /* AppKit reports caretMoved before textChanged on a paste: provisionally
+   * classified as "key" with a trail, then reclassified to "pointer" 1ms later. */
+  caret.caretMoved(boxAt(80));
+  expect(caret.kind()).toBe("key");
+  caret.textChanged("", "hello world");
+  expect(caret.kind()).toBe("pointer");
+  expect(caret.trails().length).toBe(1);
+  expect(caret.moveOrigin()).toMatchObject({ x: 10, reclassified: true });
+
+  /* Blur clears placement, trails and prior coordinates so refocusing does not
+   * flash the old position or draw a phantom trail. */
+  caret.blur();
+  expect(caret.placement()).toBe(null);
+  expect(caret.trails().length).toBe(0);
+
+  caret.focus();
+  expect(caret.placement()).toBe(null);
+  caret.pointerPressed();
+  caret.caretMoved(boxAt(20));
+  expect(caret.kind()).toBe("snap");
+  expect(caret.trails().length).toBe(0);
 });

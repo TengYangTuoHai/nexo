@@ -108,11 +108,15 @@ test("a caret key leaves a trail that fades, and a predicted keystroke leaves no
   await clock.pause();
   expect(app.shows("id:composer-caret-trail")).toBe(false);
 
-  /* Two keystrokes 30ms apart are predicted: the caret snaps with no trail. */
+  /* A slow keystroke after a 300ms pause leaves a 180ms trail; a rapid follow-up
+   * keystroke 30ms later is predicted and adds no new trail, so once the first
+   * trail finishes no trail remains. */
   await app.type("id:composer-input", "a");
   await clock.runFor(30);
   await app.type("id:composer-input", "b");
-  await clock.runFor(60);
+  await clock.runFor(40);
+  expect(app.shows("id:composer-caret-trail")).toBe(true);
+  await clock.runFor(200);
   expect(app.shows("id:composer-caret-trail")).toBe(false);
 
   /* A Backspace after a pause is a caret key: a trail appears and fades over
