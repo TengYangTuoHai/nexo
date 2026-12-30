@@ -303,9 +303,15 @@ export function ModelPicker(props: ModelPickerProps) {
    * from aiming at a row the search has filtered out. Escape is left to the
    * app's own binding, which closes a menu before it aborts a run. */
   effect(() => {
-    /* While the footer's permission selector is open it owns Left, Right and
-     * Return: a Return there must pick a mode, not the model row behind it. */
-    if (permissionsMenu() === "picker" || props.closing?.() === true) return;
+    /* While the footer's permission or preset selector is open it owns arrows
+     * and Return: a Return there must pick an option, not the model row behind it. */
+    if (
+      permissionsMenu() === "picker" ||
+      agentPresetsMenu() === "picker" ||
+      props.closing?.() === true
+    ) {
+      return;
+    }
     const shown = rows();
     if (shown.length === 0) return;
     const at = index();
@@ -643,9 +649,9 @@ function SearchRow() {
       <Icon src={searchIcon} size={16} tint={palette.mutedForeground} style={{ flexShrink: 0 }} />
       <Input
         testID="model-search"
-        /* The footer selector takes the keys that would edit this field; typing
-         * into a search behind it would filter a list nobody can see. */
-        readonly={permissionsMenu() === "picker"}
+        /* The footer selectors take the keys that would edit this field; typing
+         * into a search behind them would filter a list nobody can see. */
+        readonly={permissionsMenu() === "picker" || agentPresetsMenu() === "picker"}
         value={query()}
         placeholder={t("model.search")}
         autoFocus

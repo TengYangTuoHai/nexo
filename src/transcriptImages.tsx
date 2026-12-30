@@ -26,6 +26,16 @@ const imageErrors = new Set<string>();
 const imageRetries = new Map<string, number>();
 const previewImage = signal<string | null>(null);
 
+/** Whether the full-screen image lightbox is currently open. */
+export function isImagePreviewOpen(): boolean {
+  return previewImage() !== null;
+}
+
+/** Closes the full-screen image lightbox if open. */
+export function closeImagePreview(): void {
+  previewImage.set(null);
+}
+
 /** Short deterministic key for image metadata maps/sets.
  *
  * Long `data:` URIs can be multi-megabyte base64 strings; keeping them directly

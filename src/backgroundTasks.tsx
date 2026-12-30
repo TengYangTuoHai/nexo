@@ -9,7 +9,7 @@
  * keeps no row here — `backgroundJobs` decides that.
  */
 
-import { Overlay, Scroll, Text, View, linkedSignal, signal } from "nsh";
+import { Overlay, Scroll, Text, View, cleanup, linkedSignal, signal } from "nsh";
 import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -60,13 +60,36 @@ export function BackgroundTasks() {
   );
 }
 
+let closeActiveBackgroundTasks: (() => void) | null = null;
+const backgroundTasksPanelOpen = signal(false);
+
+/** Whether the header background-tasks popover is currently open. */
+export function isBackgroundTasksOpen(): boolean {
+  return backgroundTasksPanelOpen();
+}
+
+/** Closes the header background-tasks popover if open. */
+export function closeBackgroundTasks(): void {
+  closeActiveBackgroundTasks?.();
+}
+
 /** The control while there is work to show. Its open state is tied to the thread
  * on screen: moving to another thread closes it, and a thread with no work left
  * unmounts it, so work that appears later starts closed. */
 function BackgroundTasksControl() {
   const open = linkedSignal(() => {
     activeThreadId();
+    backgroundTasksPanelOpen.set(false);
     return false;
+  });
+  const setOpen = (next: boolean) => {
+    open.set(next);
+    backgroundTasksPanelOpen.set(next);
+  };
+  closeActiveBackgroundTasks = () => setOpen(false);
+  cleanup(() => {
+    backgroundTasksPanelOpen.set(false);
+    closeActiveBackgroundTasks = null;
   });
   const anchor = signal<ViewRef | null>(null);
   const jobs = () => backgroundJobs();
@@ -82,7 +105,7 @@ function BackgroundTasksControl() {
         accessibilityLabel={label()}
         accessibilityState={{ hasPopup: true, expanded: open() }}
         tooltip={tip(label())}
-        onPress={() => open.set(!open())}
+        onPress={() => setOpen(!open())}
         hoverStyle={{ backgroundColor: palette.accent }}
         style={{
           width: 28,
@@ -124,7 +147,7 @@ function BackgroundTasksControl() {
             offset={8}
             margin={16}
             closing={closing()}
-            onPressOutside={() => open.set(false)}
+            onPressOutside={() => setOpen(false)}
             onCancel={() => open.set(false)}
             testID="background-jobs-panel"
             style={[

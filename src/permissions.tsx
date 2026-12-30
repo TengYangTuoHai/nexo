@@ -311,6 +311,16 @@ type HeldWorkModePick = {
 };
 const confirming = signal<HeldWorkModePick | null>(null);
 
+/** Whether an unconfined work-mode confirmation dialog is currently open. */
+export function isWorkModeConfirming(): boolean {
+  return confirming() !== null;
+}
+
+/** Dismisses the work-mode confirmation dialog without applying the mode. */
+export function cancelWorkModeConfirmation(): void {
+  confirming.set(null);
+}
+
 /** The pick that goes through the second look: a DSH unconfined preset holds
  * here, a safe one is written at once. The caller owns where a confirmed
  * pick lands, so the menu and the mobile subpages share this one gate. */

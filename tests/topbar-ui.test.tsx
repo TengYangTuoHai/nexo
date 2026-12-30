@@ -114,6 +114,15 @@ test("Escape leaves the rename without changing the title", async () => {
   expect(app.shows("text:New thread never kept")).toBe(false);
 });
 
+test("Escape closes the message search dialog", async () => {
+  const app = await launchWithThread();
+  await app.keyboard.press("mod+shift+f");
+  await app.waitFor("id:message-search-dialog");
+  await app.keyboard.press("escape");
+  await app.wait(300);
+  expect(app.shows("id:message-search-dialog")).toBe(false);
+});
+
 test("the header once the sidebar is away", async () => {
   const app = await launchWithThread();
   await app.press("label:Hide sidebar");

@@ -51,10 +51,14 @@ import { restoreAppTextScale } from "./src/textScale";
 import { ModelPicker } from "./src/modelPicker";
 import {
   availableWorkModes,
+  cancelWorkModeConfirmation,
   closePermissionsMenu,
+  isWorkModeConfirming,
   permissionsMenu,
   WorkModeConfirmation,
 } from "./src/permissions";
+import { agentPresetsMenu, closeAgentPresetsMenu } from "./src/agentPresets";
+import { closeImagePreview, isImagePreviewOpen } from "./src/transcriptImages";
 import {
   beginSettings,
   settingsEnvironmentId,
@@ -250,7 +254,11 @@ import {
 } from "./src/ui";
 import { QueuedRuns } from "./src/queuedRuns";
 import { TodoPanel } from "./src/todoPanel";
-import { BackgroundTasks } from "./src/backgroundTasks";
+import {
+  BackgroundTasks,
+  closeBackgroundTasks,
+  isBackgroundTasksOpen,
+} from "./src/backgroundTasks";
 import { Transcript } from "./src/transcript";
 import { Composer } from "./src/composerView";
 import { DialogAction } from "./src/ui";
@@ -487,17 +495,44 @@ function DesktopShell() {
   unbindKeys.push(keymap.bind("mod+enter", () => {
     if (!composerShortcutBlocked()) dispatchPrompt(true);
   }, { when: "always" }));
-  /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
-   * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
+  /* Esc: dismiss the topmost modal, sheet or popover first so Escape never
+   * falls through to `stopRun()` while the user is closing a dialog; then a
+   * rename in the header; then a queued prompt being edited; then Pi's RPC
+   * docs: clear the queue, abort, give the text back. */
   function escapeComposer() {
     if (isAvailable && focusedWindow()?.id === "settings") {
+      if (deletingProject() !== null) {
+        if (projectDeleting() === null) deletingProject.set(null);
+        return;
+      }
+      deletingProject.set(null);
       settingsOpen.set(false);
+      return;
+    }
+    if (isImagePreviewOpen()) {
+      closeImagePreview();
+      return;
+    }
+    if (isWorkModeConfirming()) {
+      cancelWorkModeConfirmation();
+      return;
+    }
+    if (deletingThread() !== null) {
+      deletingThread.set(null);
+      return;
+    }
+    if (messageSearchOpen()) {
+      messageSearchOpen.set(false);
       return;
     }
     if (composerCompletionHidden() === false && composerRows() !== null) {
       // Leaving the list is what Esc means while it is open; the draft stays, so
       // the user can keep typing the word they were writing.
       composerCompletionHidden.set(true);
+      return;
+    }
+    if (isBackgroundTasksOpen()) {
+      closeBackgroundTasks();
       return;
     }
     if (sidebarPanel() !== null) {
@@ -507,6 +542,10 @@ function DesktopShell() {
     }
     if (renaming() !== null) {
       cancelRename();
+      return;
+    }
+    if (agentPresetsMenu() !== null) {
+      closeAgentPresetsMenu();
       return;
     }
     if (permissionsMenu() !== null) {
