@@ -64,12 +64,18 @@ test("Environments settings shows the relay controls", async () => {
   await app.press("id:settings-relay-toggle");
   await app.waitUntil(() => app.shows("id:settings-relay-code"), { timeout: 15000 });
   expect(app.shows("id:settings-relay-link")).toBe(true);
+  expect(app.shows("id:settings-relay-copy-code")).toBe(true);
+  expect(app.shows("id:settings-relay-copy-link")).toBe(true);
+  expect(app.enabled("id:settings-relay-copy-code")).toBe(true);
+  expect(app.enabled("id:settings-relay-copy-link")).toBe(true);
   expect(app.texts().some((text) => text.includes("nexo://pair?relay="))).toBe(true);
   /* The link is also drawn as a QR picture for the phone to scan. */
   await app.waitUntil(() => app.shows("id:settings-relay-qr"), { timeout: 15000 });
   await app.scroll("id:settings-relay-code", 500);
   await app.wait(300);
   await maybeShot(app, "shots/relay-settings-enabled.png");
+  await app.press("id:settings-relay-copy-code");
+  await app.waitUntil(() => app.texts("id:settings-relay-copy-code").includes("Copied"), { timeout: 5000 });
   await app.press("id:settings-relay-toggle");
   await app.wait(300);
 }, 90000);

@@ -39,6 +39,7 @@ import {
   editingMachine,
   editingSession,
   forgetHostKeyNow,
+  httpMachineAddress,
   httpMachineTitle,
   jumpHostCandidates,
   jumpHostName,
@@ -430,14 +431,22 @@ export function IosPairScanPage(props: { onScanned: (link: PairLink) => void }) 
 export function IosHttpMachinePage(props: { onRemoved: () => void }) {
   const row = () => remoteEnvironment(editingMachine() ?? "");
   const session = () => editingSession();
+  const isRelay = () => row()?.transport === "relay";
 
   return (
     <IosPage testID="http-machine-page" title={httpMachineTitle()}>
       <IosForm>
-        <IosSection title={t("mobile.machinesSheet.lanHost")} footer={t("mobile.machinesSheet.lanDetailFooter")}>
+        <IosSection
+          title={isRelay() ? t("mobile.machinesSheet.relayHost") : t("mobile.machinesSheet.lanHost")}
+          footer={isRelay() ? t("mobile.machinesSheet.relayDetailFooter") : t("mobile.machinesSheet.lanDetailFooter")}
+        >
           <IosInfoRow title={t("mobile.machinesSheet.name")} value={row()?.name || editingMachine() || "—"} />
           <IosRule />
-          <IosInfoRow title={t("mobile.machinesSheet.host")} value={`${row()?.host ?? ""}:${row()?.port ?? ""}`} mono />
+          <IosInfoRow
+            title={isRelay() ? t("mobile.machinesSheet.relayUrl") : t("mobile.machinesSheet.host")}
+            value={httpMachineAddress(row())}
+            mono
+          />
           {session() !== null ? (
             <View>
               <IosRule />

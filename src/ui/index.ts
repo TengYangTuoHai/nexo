@@ -20,4 +20,5 @@ export { Tooltip, tip } from "./tooltip";
 export { Dialog, DialogAction } from "./dialog";
 export { Badge, Empty, Separator, Surface } from "./surface";
 export type { BadgeTone } from "./surface";
+export { focusRing } from "./focus";
 export * from "./settings";

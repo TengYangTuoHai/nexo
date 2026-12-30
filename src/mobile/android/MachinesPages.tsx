@@ -33,6 +33,7 @@ import {
   editingMachine,
   editingSession,
   forgetHostKeyNow,
+  httpMachineAddress,
   httpMachineTitle,
   jumpHostCandidates,
   jumpHostName,
@@ -430,14 +431,22 @@ export function AndroidPairScanPage(props: { onScanned: (link: PairLink) => void
 export function AndroidHttpMachinePage(props: { onBack: () => void; onRemoved: () => void }) {
   const row = () => remoteEnvironment(editingMachine() ?? "");
   const session = () => editingSession();
+  const isRelay = () => row()?.transport === "relay";
 
   return (
     <M3Page testID="http-machine-page" title={httpMachineTitle()} onBack={props.onBack}>
       <M3ScrollForm>
-        <M3Section title={t("mobile.machinesSheet.lanHost")} footer={t("mobile.machinesSheet.lanDetailFooter")}>
+        <M3Section
+          title={isRelay() ? t("mobile.machinesSheet.relayHost") : t("mobile.machinesSheet.lanHost")}
+          footer={isRelay() ? t("mobile.machinesSheet.relayDetailFooter") : t("mobile.machinesSheet.lanDetailFooter")}
+        >
           <M3InfoRow label={t("mobile.machinesSheet.name")} value={row()?.name || editingMachine() || "—"} />
           <M3Divider />
-          <M3InfoRow label={t("mobile.machinesSheet.host")} value={`${row()?.host ?? ""}:${row()?.port ?? ""}`} mono />
+          <M3InfoRow
+            label={isRelay() ? t("mobile.machinesSheet.relayUrl") : t("mobile.machinesSheet.host")}
+            value={httpMachineAddress(row())}
+            mono
+          />
           {session() !== null ? (
             <View>
               <M3Divider />

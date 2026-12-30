@@ -153,24 +153,36 @@ export function statusOf(session: EnvironmentSession): string {
         return t("mobile.machinesSheet.statusConnecting");
     }
   }
+  if (session.status === "reconnecting") {
+    return session.error === "" ? t("environment.reconnecting") : session.error;
+  }
   if (session.status === "down") {
     return session.error === "" ? t("mobile.machinesSheet.statusNotConnected") : session.error;
   }
   return t("mobile.machinesSheet.statusOff");
 }
 
+export function httpMachineAddress(row: RemoteEnvironment | null): string {
+  if (row === null) return "";
+  const host = row.host ?? "";
+  if (row.transport === "relay") {
+    return row.port !== undefined && row.port !== 80 && row.port !== 443 ? `${host}:${row.port}` : host;
+  }
+  return `${host}:${row.port ?? ""}`;
+}
+
 export function jumpLabel(target: string): string {
   if (target === "") return "";
-  return `via ${remoteEnvironment(target)?.name || target}`;
+  return t("mobile.machinesSheet.viaHost", { host: remoteEnvironment(target)?.name || target });
 }
 
 export function sessionSubtitle(session: EnvironmentSession): string {
   const row = remoteEnvironment(session.id);
   if (row?.transport === "relay") {
-    return `Relay · ${row.host ?? ""}`;
+    return t("mobile.machinesSheet.subtitleRelay", { host: httpMachineAddress(row) });
   }
   if (row?.transport === "http") {
-    return `LAN · ${row.host ?? ""}:${row.port ?? ""}`;
+    return t("mobile.machinesSheet.subtitleLan", { host: httpMachineAddress(row) });
   }
   return jumpLabel(row?.via ?? "");
 }
@@ -334,7 +346,10 @@ export function machineFormTitle(): string {
 }
 
 export function httpMachineTitle(): string {
-  return editingEnvironment()?.name || editingMachine() || t("mobile.machinesSheet.lanHost");
+  const env = editingEnvironment();
+  return env?.name || editingMachine() || (
+    env?.transport === "relay" ? t("mobile.machinesSheet.relayHost") : t("mobile.machinesSheet.lanHost")
+  );
 }
 
 export function applyScannedPairBarcode(

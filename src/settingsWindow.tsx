@@ -12,13 +12,14 @@
  * this window's business.
  */
 
-import { appInfo, effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
+import { appInfo, cleanup, Clipboard, effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
 import type { ImageAsset } from "nsh";
 import { Application, currentWindow, isAvailable, Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
   Dialog,
   DialogAction,
+  focusRing,
   Icon,
   Select,
   SettingsButton,
@@ -374,6 +375,46 @@ function SettingsWindowBody(props: SettingsWindowProps) {
    * one of them exists the tunnel cannot open, so the switch waits for it rather
    * than sending a request the daemon refuses. */
   const relayServerReady = () => relayDraft().trim() !== "" || relayStatus().serverUrl !== "";
+  const relayCopied = signal<"code" | "link" | null>(null);
+  let relayCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+  cleanup(() => {
+    if (relayCopiedTimer !== null) {
+      clearTimeout(relayCopiedTimer);
+      relayCopiedTimer = null;
+    }
+  });
+  const copyRelayValue = (kind: "code" | "link", value: string) => {
+    if (value === "") return;
+    void Clipboard.writeText(value).then((result) => {
+      if (result === "failed") return;
+      if (relayCopiedTimer !== null) clearTimeout(relayCopiedTimer);
+      relayCopied.set(kind);
+      relayCopiedTimer = setTimeout(() => {
+        relayCopiedTimer = null;
+        relayCopied.set(null);
+      }, 1800);
+    });
+  };
+  const canSaveRelayServer = () =>
+    relayDraft().trim() !== ""
+    && relayDraft().trim() !== relayStatus().serverUrl
+    && !relayBusy();
+  const submitRelayServer = () => {
+    if (!canSaveRelayServer()) return;
+    const key = relayKeyDraft().trim();
+    void saveRelayServer(relayDraft().trim(), key === "" ? undefined : key).then((ok) => {
+      if (!ok) return;
+      relayDraft.set(relayStatus().serverUrl);
+      if (key !== "") relayKeyDraft.set("");
+    });
+  };
+  const canSaveRelayKey = () => relayKeyDraft().trim() !== "" && !relayBusy();
+  const submitRelayKey = () => {
+    if (!canSaveRelayKey()) return;
+    void configureRelay({ registrationKey: relayKeyDraft().trim() }).then((ok) => {
+      if (ok) relayKeyDraft.set("");
+    });
+  };
 
   const selectedEnvironment = () =>
     environmentSessions().find((session) => session.id === settingsEnvironment()) ?? null;
@@ -745,11 +786,17 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     <SettingsField
                       testID="environment-target-input"
+                      accessibilityLabel={t("settings.env.orTarget")}
                       value={environmentDraft()}
                       placeholder={t("settings.env.targetPlaceholder")}
                       monospace
                       style={{ flex: 1, minWidth: 0 }}
                       onChange={(v) => noteEnvironmentDraft(v)}
+                      onSubmit={() => {
+                        if (environmentDraft().trim() !== "" && environmentBusy() === null) {
+                          addEnvironment(environmentDraft());
+                        }
+                      }}
                     />
                     <SettingsButton
                       testID="settings-add-environment-confirm"
@@ -926,29 +973,20 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <SettingsField
                     testID="settings-relay-url"
+                    accessibilityLabel={t("settings.relay.serverRow")}
                     value={relayDraft()}
                     placeholder={t("settings.relay.serverPlaceholder")}
                     monospace
                     style={{ flex: 1, minWidth: 0 }}
                     onChange={(value) => relayDraft.set(value)}
+                    onSubmit={submitRelayServer}
                   />
                   <SettingsButton
                     testID="settings-relay-url-save"
                     label={t("settings.relay.saveServer")}
                     primary
-                    enabled={
-                      relayDraft().trim() !== ""
-                      && relayDraft().trim() !== relayStatus().serverUrl
-                      && !relayBusy()
-                    }
-                    onPress={() => {
-                      const key = relayKeyDraft().trim();
-                      void saveRelayServer(relayDraft().trim(), key === "" ? undefined : key).then((ok) => {
-                        if (!ok) return;
-                        relayDraft.set(relayStatus().serverUrl);
-                        if (key !== "") relayKeyDraft.set("");
-                      });
-                    }}
+                    enabled={canSaveRelayServer()}
+                    onPress={submitRelayServer}
                   />
                 </View>
               </SettingsRow>
@@ -979,6 +1017,7 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <SettingsField
                     testID="settings-relay-key"
+                    accessibilityLabel={t("settings.relay.keyRow")}
                     value={relayKeyDraft()}
                     placeholder={
                       relayStatus().registrationKeySet
@@ -988,16 +1027,13 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                     masked
                     style={{ flex: 1, minWidth: 0 }}
                     onChange={(value) => relayKeyDraft.set(value)}
+                    onSubmit={submitRelayKey}
                   />
                   <SettingsButton
                     testID="settings-relay-key-save"
                     label={t("settings.relay.saveKey")}
-                    enabled={relayKeyDraft().trim() !== "" && !relayBusy()}
-                    onPress={() => {
-                      void configureRelay({ registrationKey: relayKeyDraft().trim() }).then((ok) => {
-                        if (ok) relayKeyDraft.set("");
-                      });
-                    }}
+                    enabled={canSaveRelayKey()}
+                    onPress={submitRelayKey}
                   />
                   <If when={relayStatus().registrationKeySet}>
                     <SettingsButton
@@ -1052,29 +1088,49 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                       />
                     }
                   >
-                    <View style={{ gap: 4 }}>
-                      <Text
-                        testID="settings-relay-code"
-                        style={{
-                          color: palette.foreground,
-                          fontSize: 12,
-                          fontFamily: "monospace",
-                        }}
-                      >
-                        {relayStatus().connectCode}
-                      </Text>
+                    <View style={{ gap: 6 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <View selectable style={{ flex: 1, minWidth: 0 }}>
+                          <Text
+                            testID="settings-relay-code"
+                            style={{
+                              color: palette.foreground,
+                              fontSize: 12,
+                              fontFamily: "monospace",
+                            }}
+                          >
+                            {relayStatus().connectCode}
+                          </Text>
+                        </View>
+                        <SettingsButton
+                          testID="settings-relay-copy-code"
+                          label={relayCopied() === "code" ? t("transcript.copied") : t("settings.relay.copyCode")}
+                          enabled={relayStatus().connectCode !== ""}
+                          onPress={() => copyRelayValue("code", relayStatus().connectCode)}
+                        />
+                      </View>
                       <If when={relayStatus().pairingUrl !== null}>
-                        <Text
-                          testID="settings-relay-link"
-                          style={{
-                            color: palette.mutedForeground,
-                            fontSize: 11,
-                            lineHeight: 16,
-                            fontFamily: "monospace",
-                          }}
-                        >
-                          {relayStatus().pairingUrl ?? ""}
-                        </Text>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                          <View selectable style={{ flex: 1, minWidth: 0 }}>
+                            <Text
+                              testID="settings-relay-link"
+                              style={{
+                                color: palette.mutedForeground,
+                                fontSize: 11,
+                                lineHeight: 16,
+                                fontFamily: "monospace",
+                              }}
+                            >
+                              {relayStatus().pairingUrl ?? ""}
+                            </Text>
+                          </View>
+                          <SettingsButton
+                            testID="settings-relay-copy-link"
+                            label={relayCopied() === "link" ? t("transcript.copied") : t("settings.relay.copyLink")}
+                            enabled={(relayStatus().pairingUrl ?? "") !== ""}
+                            onPress={() => copyRelayValue("link", relayStatus().pairingUrl ?? "")}
+                          />
+                        </View>
                       </If>
                     </View>
                   </SettingsRow>
@@ -1520,6 +1576,7 @@ function AgentSettingsRow(props: {
           role="button"
           accessibilityLabel={t("settings.agentsPage.configure", { name: agentName(props.agent) })}
           accessibilityState={{ expanded: isOpen() }}
+          focusVisibleStyle={focusRing()}
           onPress={props.onToggleExpand}
           style={{
             flex: 1,
@@ -1527,6 +1584,7 @@ function AgentSettingsRow(props: {
             flexDirection: "row",
             alignItems: "center",
             gap: 12,
+            borderRadius: 6,
             cursor: "pointer",
           }}
         >
@@ -1648,9 +1706,8 @@ function AgentSettingsRow(props: {
           />
           <View
             testID={`settings-agent-expand-${props.agent}`}
-            role="button"
-            accessibilityLabel={t("settings.agentsPage.configure", { name: agentName(props.agent) })}
-            accessibilityState={{ expanded: isOpen() }}
+            accessibilityElementsHidden
+            focusable={false}
             onPress={props.onToggleExpand}
             hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
             activeStyle={{ transform: `scale(${SCALE.press})` }}
@@ -1718,6 +1775,7 @@ function AgentSettingsRow(props: {
                 role="button"
                 accessibilityLabel={t("settings.agentsPage.usePath")}
                 disabled={!canClear()}
+                focusVisibleStyle={focusRing()}
                 onPress={props.onClearBinary}
                 hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
                 activeStyle={{ transform: `scale(${SCALE.press})` }}
@@ -1746,12 +1804,16 @@ function AgentSettingsRow(props: {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <SettingsField
               testID={`settings-agent-input-${props.agent}`}
+              accessibilityLabel={t("settings.agentsPage.binaryPath")}
               value={draft()}
               placeholder={t("settings.agentsPage.binaryPlaceholder", { name: AGENT_DEFAULT_BINARY[props.agent] })}
               disabled={!interactive()}
               monospace
               style={{ flex: 1, minWidth: 0, backgroundColor: palette.card }}
               onChange={(value) => noteAgentBinaryDraft(props.agent, value)}
+              onSubmit={() => {
+                if (canSave()) props.onSaveBinary();
+              }}
             />
             <SettingsButton
               testID={`settings-agent-save-${props.agent}`}

@@ -100,6 +100,7 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
   };
 
   const routeInViewIsCurrent = (): boolean => {
+    if (props.hasThread) return true;
     const target = draftRouteInView();
     return target !== null && isCurrentModel(target, props.current);
   };

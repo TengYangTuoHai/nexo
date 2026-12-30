@@ -42,8 +42,9 @@ export function SidebarProjectPanel(props: {
           remoteLabels: [...new Set(group.members.filter((member) => member.environmentId !== LOCAL_ENVIRONMENT).map((member) => props.environmentLabel(member.environmentId)))],
         }] : [];
       });
-    if ("all projects".includes(needle)) {
-      items.unshift({ id: null, testId: "all", label: t("dialogs.projectPanel.all"), path: "", remoteLabels: [] });
+    const allLabel = t("dialogs.projectPanel.all");
+    if (allLabel.toLowerCase().includes(needle) || "all projects".includes(needle)) {
+      items.unshift({ id: null, testId: "all", label: allLabel, path: "", remoteLabels: [] });
     }
     return items;
   });

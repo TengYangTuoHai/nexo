@@ -33,13 +33,18 @@ export function createNewThreadBrowse(props: {
   const entries = signal<string[]>([]);
   const browseBusy = signal(false);
   const browseError = signal("");
+  /* Monotonic token so a slow directory listing from a previous machine or
+   * folder cannot overwrite the state after switching machines or going back. */
+  let browseRequest = 0;
 
   const liveEnvironments = () => mobileLiveSessions();
   const groups = () => mobileProjectGroups();
 
   const loadDirectory = async (envId: string, path = "") => {
+    const request = ++browseRequest;
     const daemon = commandsForEnvironment(envId);
     if (daemon === null) {
+      browseBusy.set(false);
       browseError.set(t("environment.isDisconnected"));
       return;
     }
@@ -47,17 +52,22 @@ export function createNewThreadBrowse(props: {
     browseError.set("");
     try {
       const answer = await daemon.browseProjects(path);
+      if (request !== browseRequest) return;
       browsePath.set(answer.path);
       entries.set(answer.entries);
     } catch (error: unknown) {
+      if (request !== browseRequest) return;
       browseError.set(error instanceof Error ? error.message : String(error));
     } finally {
-      browseBusy.set(false);
+      if (request === browseRequest) browseBusy.set(false);
     }
   };
 
   const selectEnvironment = (envId: string) => {
     targetEnv.set(envId);
+    browsePath.set("");
+    entries.set([]);
+    browseError.set("");
     route.set("browse");
     void loadDirectory(envId);
   };
@@ -84,6 +94,8 @@ export function createNewThreadBrowse(props: {
   };
 
   const back = () => {
+    browseRequest += 1;
+    browseBusy.set(false);
     if (route() === "browse") {
       if (liveEnvironments().length > 1) route.set("pick-env");
       else route.set("projects");

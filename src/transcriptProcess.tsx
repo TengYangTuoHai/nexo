@@ -1359,7 +1359,7 @@ function ReadCard(props: { call: () => CallRow }) {
         </Text>
         <If when={shown().hidden > 0}>
           <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: 18, flexShrink: 0 }}>
-            Showing {READ_MAX_LINES} of {lines().length} lines
+            {t("transcript.showingLines", { shown: READ_MAX_LINES, total: lines().length })}
           </Text>
         </If>
       </View>
@@ -1455,7 +1455,9 @@ function SearchCard(props: { call: () => CallRow }) {
             textOverflow: "ellipsis",
           }}
         >
-          {call().pattern} · {lines().length} {lines().length === 1 ? "line" : "lines"}
+          {`${call().pattern} · ${lines().length === 1
+            ? t("transcript.lineCount.one", { count: lines().length })
+            : t("transcript.lineCount.many", { count: lines().length })}`}
         </Text>
       </View>
       <Each of={shown().lines} key={(line, index) => (line.gap ? "gap" : index)}>

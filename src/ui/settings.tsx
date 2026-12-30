@@ -269,6 +269,7 @@ export function StatusPill(props: { testID: string; label: string; color: string
 /** A compact desktop text field with border, focus ring and disabled state. */
 export function SettingsField(props: {
   testID: string;
+  accessibilityLabel?: string;
   value: string;
   placeholder?: string;
   monospace?: boolean;
@@ -276,6 +277,7 @@ export function SettingsField(props: {
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
   onChange: (value: string) => void;
+  onSubmit?: () => void;
 }) {
   return (
     <View
@@ -300,11 +302,14 @@ export function SettingsField(props: {
     >
       <Input
         testID={props.testID}
+        accessibilityLabel={props.accessibilityLabel ?? props.placeholder}
         value={props.value}
         placeholder={props.placeholder}
         disabled={props.disabled}
         masked={props.masked}
         autoCorrect={false}
+        submitBehavior={props.onSubmit !== undefined ? "submit" : undefined}
+        onSubmit={props.onSubmit !== undefined ? () => props.onSubmit?.() : undefined}
         style={{
           flex: 1,
           minWidth: 0,
