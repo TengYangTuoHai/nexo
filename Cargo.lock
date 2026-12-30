@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "nexo-daemon"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
