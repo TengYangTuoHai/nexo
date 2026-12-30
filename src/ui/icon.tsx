@@ -20,7 +20,7 @@ export function Icon(props: {
   accessibilityLabel?: string;
   tooltip?: string;
 }) {
-  const size = props.size ?? 16;
+  const size = () => props.size ?? 16;
   return (
     <Image
       testID={props.testID}
@@ -28,8 +28,8 @@ export function Icon(props: {
       tooltip={tip(props.tooltip)}
       src={props.src}
       style={{
-        width: size,
-        height: size,
+        width: size(),
+        height: size(),
         ...(props.tint === null ? {} : { tintColor: props.tint ?? palette.iconMuted }),
         ...props.style,
       }}

@@ -453,8 +453,11 @@ function statsTint(): string {
 
 /** The context window's share as a small ring, its unfilled part a muted track. */
 function ContextRing(props: { percent: number }) {
-  const tint = statsTint();
-  const filled = Math.max(0, Math.min(100, props.percent));
+  const ringFill = () => {
+    const tint = statsTint();
+    const filled = Math.max(0, Math.min(100, props.percent));
+    return `conic-gradient(${tint} ${filled}%, ${withAlpha(tint, 0.22)} 0%)`;
+  };
   return (
     <View
       testID="composer-stats-context-ring"
@@ -463,7 +466,7 @@ function ContextRing(props: { percent: number }) {
         height: 12,
         borderRadius: 6,
         flexShrink: 0,
-        backgroundImage: `conic-gradient(${tint} ${filled}%, ${withAlpha(tint, 0.22)} 0%)`,
+        backgroundImage: ringFill(),
         maskImage: CONTEXT_RING_MASK,
       }}
     />

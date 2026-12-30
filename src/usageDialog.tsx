@@ -55,14 +55,11 @@ function FailureNotice(props: { failures: () => readonly UsageFailure[] }) {
       </Text>
       <View style={{ gap: 2 }}>
         <Each of={props.failures()} key={(failure) => failure.environmentId + ":" + failure.kind}>
-          {(item) => {
-            const failure = item();
-            return (
-              <Text testID={"usage-failure-" + (failure.environmentId || "unknown")} style={{ color: palette.mutedForeground, fontSize: 11.5, lineHeight: 16 }}>
-                {failure.label === "" ? failure.message : failure.label + ": " + failure.message}
-              </Text>
-            );
-          }}
+          {(item) => (
+            <Text testID={"usage-failure-" + (item().environmentId || "unknown")} style={{ color: palette.mutedForeground, fontSize: 11.5, lineHeight: 16 }}>
+              {item().label === "" ? item().message : item().label + ": " + item().message}
+            </Text>
+          )}
         </Each>
       </View>
     </View>

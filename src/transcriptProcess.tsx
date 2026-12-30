@@ -367,44 +367,51 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
   );
 }
 
-/** A bright copy of one line swept across its muted original. */
+/** A bright copy of one line swept across its muted original. Under reduced
+ * motion the sweep overlay is not mounted and the loop never starts, so the
+ * base line reads uniformly at rest (`DESIGN.md`). */
 function ThinkSweep(props: { base: () => JSX.Element; copy: () => JSX.Element }) {
   const slide = createAnimatedValue(0);
-  let sweeping = false;
-  const sweep = (width: number) => {
-    if (sweeping || width <= 0 || !loops()) return;
-    sweeping = true;
+  const measuredWidth = signal(0);
+  effect(() => {
+    const width = measuredWidth();
+    if (!loops() || width <= 0) {
+      void slide.stop();
+      return;
+    }
     void slide.keyframes([-width, width], {
       duration: THINK_SWEEP_MS,
       easing: Easing.linear,
       iterations: "infinite",
     });
-  };
-  effect(() => () => void slide.stop());
+    return () => void slide.stop();
+  });
   return (
     <View style={{ flex: 1, minWidth: 0 }}>
       <View
         style={{ position: "relative", width: "100%", overflow: "hidden" }}
         onLayout={(event) => {
           const width = event.bounds.size.width;
-          if (width > 0) sweep(width);
+          if (width > 0 && width !== measuredWidth()) measuredWidth.set(width);
         }}
       >
         {props.base()}
-        <View
-          style={{
-            position: "absolute",
-            top: 0,
-            bottom: 0,
-            left: 0,
-            right: 0,
-            overflow: "hidden",
-            maskImage: THINK_SWEEP_MASK,
-            transform: [{ translateX: slide }],
-          }}
-        >
-          <View style={{ width: "100%", transform: [{ translateX: slide.mul(-1) }] }}>{props.copy()}</View>
-        </View>
+        <If when={loops()}>
+          <View
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              left: 0,
+              right: 0,
+              overflow: "hidden",
+              maskImage: THINK_SWEEP_MASK,
+              transform: [{ translateX: slide }],
+            }}
+          >
+            <View style={{ width: "100%", transform: [{ translateX: slide.mul(-1) }] }}>{props.copy()}</View>
+          </View>
+        </If>
       </View>
     </View>
   );
@@ -1245,31 +1252,35 @@ function DiffContents(props: { path?: string; lines: CallDiff["lines"] }) {
       </If>
       <Each of={shown().lines} key={(line, index) => `${line.kind}-${index}`}>
         {(line) => {
-          const kind = line().kind;
-          const tint = kind === "add" ? palette.success : kind === "remove" ? palette.error : undefined;
+          const kind = () => line().kind;
           return (
             <View
               style={{
                 flexDirection: "row",
                 alignItems: "flex-start",
                 minHeight: DIFF_LINE_HEIGHT,
-                paddingLeft: kind === "context" || kind === "gap" ? 22 : 19,
+                paddingLeft: kind() === "context" || kind() === "gap" ? 22 : 19,
                 paddingRight: 22,
-                borderLeftWidth: tint === undefined ? 0 : 3,
-                borderLeftColor: tint ?? "transparent",
+                borderLeftWidth: kind() === "add" || kind() === "remove" ? 3 : 0,
+                borderLeftColor:
+                  kind() === "add" ? palette.success : kind() === "remove" ? palette.error : "transparent",
                 backgroundColor:
-                  kind === "add" ? palette.diffAdditionSurface : kind === "remove" ? palette.diffDeletionSurface : "transparent",
+                  kind() === "add"
+                    ? palette.diffAdditionSurface
+                    : kind() === "remove"
+                      ? palette.diffDeletionSurface
+                      : "transparent",
               }}
             >
               <If
-                when={kind === "gap"}
+                when={kind() === "gap"}
                 else={
                   <Text
                     style={{
                       color:
-                        kind === "add"
+                        kind() === "add"
                           ? palette.success
-                          : kind === "remove"
+                          : kind() === "remove"
                             ? palette.error
                             : palette.foreground,
                       fontFamily: "monospace",
@@ -1277,7 +1288,7 @@ function DiffContents(props: { path?: string; lines: CallDiff["lines"] }) {
                       lineHeight: DIFF_LINE_HEIGHT,
                     }}
                   >
-                    {kind === "add" ? "+ " : kind === "remove" ? "- " : "  "}
+                    {kind() === "add" ? "+ " : kind() === "remove" ? "- " : "  "}
                     {line().text}
                   </Text>
                 }
@@ -1308,13 +1319,23 @@ function ReadCard(props: { call: () => CallRow }) {
   const lines = computed(() => (call().output ?? "").split("\n"));
   const shown = computed(() => {
     const all = lines();
-    if (expanded() || all.length <= READ_MAX_LINES) return { lines: all, hidden: 0, gapAt: -1 };
+    const start = offset();
+    if (expanded() || all.length <= READ_MAX_LINES) {
+      return {
+        entries: all.map((text, index) => ({ text, lineNumber: start + index as number | null })),
+        hidden: 0,
+      };
+    }
     const head = Math.ceil(READ_MAX_LINES / 2);
     const tail = READ_MAX_LINES - head;
+    const tailStart = all.length - tail;
     return {
-      lines: [...all.slice(0, head), "", ...all.slice(all.length - tail)],
+      entries: [
+        ...all.slice(0, head).map((text, index) => ({ text, lineNumber: start + index as number | null })),
+        { text: "", lineNumber: null },
+        ...all.slice(tailStart).map((text, index) => ({ text, lineNumber: start + tailStart + index as number | null })),
+      ],
       hidden: all.length - READ_MAX_LINES,
-      gapAt: head,
     };
   });
   const lastNumber = () => offset() + lines().length - 1;
@@ -1342,11 +1363,11 @@ function ReadCard(props: { call: () => CallRow }) {
           </Text>
         </If>
       </View>
-      <Each of={shown().lines} key={(line, index) => (shown().gapAt === index ? "gap" : String(offset() + index))}>
-        {(line, index) => (
+      <Each of={shown().entries} key={(entry) => (entry.lineNumber === null ? "gap" : String(entry.lineNumber))}>
+        {(entry) => (
           <View style={{ flexDirection: "row", minHeight: CARD_LINE_HEIGHT, paddingLeft: 22, paddingRight: 22 }}>
             <If
-              when={shown().gapAt === index()}
+              when={entry().lineNumber === null}
               else={
                 <Text
                   style={{
@@ -1360,7 +1381,7 @@ function ReadCard(props: { call: () => CallRow }) {
                     flexShrink: 0,
                   }}
                 >
-                  {String(offset() + index())}
+                  {String(entry().lineNumber ?? "")}
                 </Text>
               }
             >
@@ -1378,7 +1399,7 @@ function ReadCard(props: { call: () => CallRow }) {
                 minWidth: 0,
               }}
             >
-              {line()}
+              {entry().text}
             </Text>
           </View>
         )}
@@ -1567,23 +1588,26 @@ function IoCard(props: { call: () => CallRow }) {
 
 function LiveLabel(props: { label: string; testId: string }) {
   const slide = createAnimatedValue(0);
-  let sweeping = false;
-  const sweep = (width: number) => {
-    if (sweeping || width <= 0 || !loops()) return;
-    sweeping = true;
+  const measuredWidth = signal(0);
+  effect(() => {
+    const width = measuredWidth();
+    if (!loops() || width <= 0) {
+      void slide.stop();
+      return;
+    }
     void slide.keyframes([0, width + SHIMMER_BAND], {
       duration: SHIMMER_MS,
       easing: Easing.linear,
       iterations: "infinite",
     });
-  };
-  effect(() => () => void slide.stop());
+    return () => void slide.stop();
+  });
   return (
     <View
       style={{ position: "relative", flexShrink: 1, minWidth: 0, overflow: "hidden" }}
       onLayout={(event) => {
         const width = event.bounds.size.width;
-        if (width > 0) sweep(width);
+        if (width > 0 && width !== measuredWidth()) measuredWidth.set(width);
       }}
     >
       <Text
@@ -1598,36 +1622,38 @@ function LiveLabel(props: { label: string; testId: string }) {
       >
         {props.label}
       </Text>
-      <View
-        style={{
-          position: "absolute",
-          top: 0,
-          bottom: 0,
-          left: -SHIMMER_BAND,
-          right: -SHIMMER_BAND,
-          maskImage: SHIMMER_MASK,
-          transform: [{ translateX: slide }],
-        }}
-      >
+      <If when={loops()}>
         <View
           style={{
-            marginLeft: SHIMMER_BAND,
-            transform: [{ translateX: slide.mul(-1) }],
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: -SHIMMER_BAND,
+            right: -SHIMMER_BAND,
+            maskImage: SHIMMER_MASK,
+            transform: [{ translateX: slide }],
           }}
         >
-          <Text
+          <View
             style={{
-              color: messageForeground(),
-              fontSize: PROMPT_FONT_SIZE,
-              lineHeight: PROMPT_LINE_HEIGHT,
-              numberOfLines: 1,
-              textOverflow: "ellipsis",
+              marginLeft: SHIMMER_BAND,
+              transform: [{ translateX: slide.mul(-1) }],
             }}
           >
-            {props.label}
-          </Text>
+            <Text
+              style={{
+                color: messageForeground(),
+                fontSize: PROMPT_FONT_SIZE,
+                lineHeight: PROMPT_LINE_HEIGHT,
+                numberOfLines: 1,
+                textOverflow: "ellipsis",
+              }}
+            >
+              {props.label}
+            </Text>
+          </View>
         </View>
-      </View>
+      </If>
     </View>
   );
 }

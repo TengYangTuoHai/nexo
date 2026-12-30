@@ -30,10 +30,19 @@ for (const appearance of ["light", "dark"] as const) {
     await app.wait(250);
     await app.screenshot("shots/usage-report-" + appearance + "-trend-hover.png");
 
+    const readText = (selector: string) => app.texts(selector).join(" ");
+    const total90d = readText("id:usage-total-value");
+    const legend90d = readText("id:usage-token-legend-input");
+    const model90d = readText("id:usage-model-row-0");
+    const project90d = readText("id:usage-project-row-0");
     await app.press("id:usage-probe-period-7d");
     await app.wait(250);
     expect(app.viewStyle("id:usage-probe-period-7d")?.backgroundColor).toBeTruthy();
     expect(app.viewStyle("id:usage-probe-period-90d")?.backgroundColor).toBeFalsy();
+    expect(readText("id:usage-total-value")).not.toBe(total90d);
+    expect(readText("id:usage-token-legend-input")).not.toBe(legend90d);
+    expect(readText("id:usage-model-row-0")).not.toBe(model90d);
+    expect(readText("id:usage-project-row-0")).not.toBe(project90d);
     await app.press("id:usage-probe-period-1y");
     await app.wait(250);
 
@@ -42,6 +51,30 @@ for (const appearance of ["light", "dark"] as const) {
     await app.screenshot("shots/usage-report-" + appearance + "-bottom.png");
   }, 60000);
 }
+
+test("switching periods updates token mix legend, agents, models and projects", async () => {
+  const app = await open("./support/usage-probe.tsx", {
+    platform: "macos",
+    width: 1120,
+    height: 1040,
+    colorScheme: "light",
+  });
+  await app.waitFor("id:usage-report", { timeout: 30000 });
+  const readText = (selector: string) => app.texts(selector).join(" ");
+  const total90d = readText("id:usage-total-value");
+  const legend90d = readText("id:usage-token-legend-input");
+  const agent90d = readText("id:usage-agent-row-codex");
+  const model90d = readText("id:usage-model-row-0");
+  const project90d = readText("id:usage-project-row-0");
+
+  await app.press("id:usage-probe-period-7d");
+  await app.wait(250);
+  expect(readText("id:usage-total-value")).not.toBe(total90d);
+  expect(readText("id:usage-token-legend-input")).not.toBe(legend90d);
+  expect(readText("id:usage-agent-row-codex")).not.toBe(agent90d);
+  expect(readText("id:usage-model-row-0")).not.toBe(model90d);
+  expect(readText("id:usage-project-row-0")).not.toBe(project90d);
+}, 60000);
 
 test("the usage report stacks its cards in a narrow window", async () => {
   const app = await open("./support/usage-probe.tsx", {

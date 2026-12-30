@@ -103,9 +103,9 @@ export function Button(props: {
   style?: StyleProp<ViewStyle>;
   onPress?: () => void;
 }) {
-  const variant = props.variant ?? "secondary";
-  const size = props.size ?? "md";
-  const dims = SIZES[size];
+  const variant = () => props.variant ?? "secondary";
+  const size = () => props.size ?? "md";
+  const dims = () => SIZES[size()];
   return (
     <BaseButton
       ref={props.ref}
@@ -118,22 +118,22 @@ export function Button(props: {
       expanded={props.expanded}
       hasPopup={props.hasPopup}
       onPress={props.onPress}
-      hoverStyle={{ backgroundColor: surface(variant).hover }}
+      hoverStyle={{ backgroundColor: surface(variant()).hover }}
       activeStyle={{ transform: `scale(${SCALE.press})`, opacity: 0.9 }}
       focusVisibleStyle={focusRing()}
       disabledStyle={{ opacity: 0.45 }}
-      style={[buttonStyle(variant, size, props.selected === true), props.style]}
+      style={[buttonStyle(variant(), size(), props.selected === true), props.style]}
     >
       {props.icon !== undefined ? (
-        <Icon src={props.icon} size={dims.icon} tint={surface(variant).text} />
+        <Icon src={props.icon} size={dims().icon} tint={surface(variant()).text} />
       ) : null}
       {props.children ?? (
-        <Text style={{ color: surface(variant).text, fontSize: dims.fontSize, fontWeight: 500, letterSpacing: -0.1 }}>
+        <Text style={{ color: surface(variant()).text, fontSize: dims().fontSize, fontWeight: 500, letterSpacing: -0.1 }}>
           {props.label ?? ""}
         </Text>
       )}
       {props.trailingIcon !== undefined ? (
-        <Icon src={props.trailingIcon} size={dims.icon} tint={surface(variant).text} />
+        <Icon src={props.trailingIcon} size={dims().icon} tint={surface(variant()).text} />
       ) : null}
     </BaseButton>
   );
@@ -154,7 +154,7 @@ export function IconButton(props: {
   /** A phone-sized target instead of the compact desktop toolbar icon. */
   large?: boolean;
 }) {
-  const size = props.large === true ? 44 : 32;
+  const size = () => (props.large === true ? 44 : 32);
   return (
     <View
       ref={props.ref}
@@ -170,8 +170,8 @@ export function IconButton(props: {
       focusVisibleStyle={focusRing()}
       disabledStyle={{ opacity: 0.4 }}
       style={{
-        width: size,
-        height: size,
+        width: size(),
+        height: size(),
         flexShrink: 0,
         alignItems: "center",
         justifyContent: "center",

@@ -608,52 +608,53 @@ function SettingsWindowBody(props: SettingsWindowProps) {
             <SettingsSection testID="settings-environments" title={t("settings.environments")}>
               <Each of={environmentSessions()} key={(session) => session.id}>
                 {(item) => {
-                  const session = item();
-                  const local = session.id === LOCAL_ENVIRONMENT;
+                  const local = () => item().id === LOCAL_ENVIRONMENT;
+                  const description = () => {
+                    const session = item();
+                    if (session.id === LOCAL_ENVIRONMENT) return t("settings.env.thisComputerDescription");
+                    if (session.status === "live") return t("settings.env.liveDescription");
+                    if (session.error !== "") return session.error;
+                    if (session.status === "connecting") {
+                      if (session.stage === "downloading") {
+                        return t("settings.env.downloadingDaemon", { environment: session.label });
+                      }
+                      if (session.stage === "installing") {
+                        return t("settings.env.installingDaemon", { environment: session.label });
+                      }
+                      return t("settings.env.preparingDaemon", { environment: session.label });
+                    }
+                    return t("settings.env.notConnected");
+                  };
                   return (
                     <SettingsRow
-                      first={local}
-                      icon={<Icon src={local ? monitorIcon : serverIcon} size={15} tint={palette.iconMuted} style={{ flexShrink: 0 }} />}
-                      title={local ? t("environment.thisMac") : session.label}
-                      description={
-                        local
-                          ? t("settings.env.thisComputerDescription")
-                          : session.status === "live"
-                            ? t("settings.env.liveDescription")
-                            : session.error !== ""
-                              ? session.error
-                              : session.status === "connecting"
-                                ? session.stage === "downloading"
-                                  ? t("settings.env.downloadingDaemon", { environment: session.label })
-                                  : session.stage === "installing"
-                                    ? t("settings.env.installingDaemon", { environment: session.label })
-                                    : t("settings.env.preparingDaemon", { environment: session.label })
-                                : t("settings.env.notConnected")
-                      }
+                      first={local()}
+                      icon={<Icon src={local() ? monitorIcon : serverIcon} size={15} tint={palette.iconMuted} style={{ flexShrink: 0 }} />}
+                      title={local() ? t("environment.thisMac") : item().label}
+                      description={description()}
                       control={
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                           <StatusPill
-                            testID={local ? "settings-connection" : `settings-connection-${session.id}`}
-                            label={statusLabel(session)}
-                            color={statusColor(session)}
-                            dot={statusDot(session)}
+                            testID={local() ? "settings-connection" : `settings-connection-${item().id}`}
+                            label={statusLabel(item())}
+                            color={statusColor(item())}
+                            dot={statusDot(item())}
                           />
-                          <If when={session.status !== "live"}>
+                          <If when={item().status !== "live"}>
                             <SettingsButton
-                              testID={`settings-retry-${session.id}`}
+                              testID={`settings-retry-${item().id}`}
                               label={t("common.retry")}
                               enabled={environmentBusy() === null}
                               onPress={() => {
-                                void retryEnvironment(session.id);
+                                void retryEnvironment(item().id);
                               }}
                             />
                           </If>
-                          <If when={!local}>
+                          <If when={!local()}>
                             <SettingsButton
-                              testID={`settings-remove-environment-${session.id}`}
+                              testID={`settings-remove-environment-${item().id}`}
                               label={t("common.remove")}
                               enabled={environmentBusy() === null}
-                              onPress={() => removeEnvironment(session.id)}
+                              onPress={() => removeEnvironment(item().id)}
                             />
                           </If>
                         </View>
@@ -1850,14 +1851,13 @@ function ProjectsSection(props: {
       </If>
       <Each of={props.rows()} key={(row) => row.id}>
         {(item) => {
-          const row = item();
-          const mark = projectMark(row.label);
-          const remote = row.environmentId !== LOCAL_ENVIRONMENT;
-          const connected = session(row.environmentId)?.status === "live";
-          const implicit = props.implicit(row.id);
+          const mark = () => projectMark(item().label);
+          const remote = () => item().environmentId !== LOCAL_ENVIRONMENT;
+          const connected = () => session(item().environmentId)?.status === "live";
+          const implicit = () => props.implicit(item().id);
           return (
             <View
-              testID={`settings-project-row-${row.daemonId}`}
+              testID={`settings-project-row-${item().daemonId}`}
               style={{
                 flexDirection: "row",
                 alignItems: "center",
@@ -1873,18 +1873,18 @@ function ProjectsSection(props: {
                   width: 26,
                   height: 26,
                   borderRadius: 6,
-                  backgroundColor: mark.tint,
+                  backgroundColor: mark().tint,
                   alignItems: "center",
                   justifyContent: "center",
                   flexShrink: 0,
                 }}
               >
-                <Text style={{ color: mark.color, fontSize: 11, fontWeight: "600" }}>{mark.monogram}</Text>
+                <Text style={{ color: mark().color, fontSize: 11, fontWeight: "600" }}>{mark().monogram}</Text>
               </View>
               <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>{row.label}</Text>
+                <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>{item().label}</Text>
                 <Text
-                  tooltip={tip(row.path)}
+                  tooltip={tip(item().path)}
                   style={{
                     color: palette.mutedForeground,
                     fontSize: 11.5,
@@ -1892,20 +1892,20 @@ function ProjectsSection(props: {
                     textOverflow: "ellipsis-middle",
                   }}
                 >
-                  {row.path}
+                  {item().path}
                 </Text>
               </View>
               <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                  <Icon src={remote ? serverIcon : monitorIcon} size={13} tint={palette.mutedForeground} />
-                  <Text style={{ color: palette.mutedForeground, fontSize: 11.5 }}>{label(row.environmentId)}</Text>
+                  <Icon src={remote() ? serverIcon : monitorIcon} size={13} tint={palette.mutedForeground} />
+                  <Text style={{ color: palette.mutedForeground, fontSize: 11.5 }}>{label(item().environmentId)}</Text>
                 </View>
-                <If when={!implicit}>
+                <If when={!implicit()}>
                   <SettingsButton
-                    testID={`settings-remove-project-${row.daemonId}`}
+                    testID={`settings-remove-project-${item().daemonId}`}
                     label={t("common.remove")}
-                    enabled={connected && props.busy() === null}
-                    onPress={() => props.onRemove(row.id)}
+                    enabled={connected() && props.busy() === null}
+                    onPress={() => props.onRemove(item().id)}
                   />
                 </If>
               </View>

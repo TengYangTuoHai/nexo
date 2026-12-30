@@ -314,14 +314,17 @@ export function TranscriptImageLightbox() {
   const close = () => previewImage.set(null);
   return (
     <If when={previewImage()}>{(src) => {
-      const margins = lightboxMargins(insets());
-      const window = windowSize();
-      const box = layer() ?? { width: window.width, height: window.height };
-      const available = {
-        width: Math.max(1, box.width - margins.left - margins.right),
-        height: Math.max(1, box.height - margins.top - margins.bottom),
-      };
-      const fit = lightboxFit(src(), available);
+      const margins = computed(() => lightboxMargins(insets()));
+      const fit = computed(() => {
+        const m = margins();
+        const win = windowSize();
+        const box = layer() ?? { width: win.width, height: win.height };
+        const available = {
+          width: Math.max(1, box.width - m.left - m.right),
+          height: Math.max(1, box.height - m.top - m.bottom),
+        };
+        return lightboxFit(src(), available);
+      });
       return (
         <Dialog
           testID="image-lightbox"
@@ -352,10 +355,10 @@ export function TranscriptImageLightbox() {
               minHeight: 0,
               alignItems: "center",
               justifyContent: "center",
-              paddingTop: margins.top,
-              paddingRight: margins.right,
-              paddingBottom: margins.bottom,
-              paddingLeft: margins.left,
+              paddingTop: margins().top,
+              paddingRight: margins().right,
+              paddingBottom: margins().bottom,
+              paddingLeft: margins().left,
             }}
           >
             <View
@@ -363,7 +366,7 @@ export function TranscriptImageLightbox() {
               /* A press on the picture itself stays in the lightbox; presses
                * outside it are the surface's, and close. */
               onPress={() => {}}
-              style={{ width: fit.width, height: fit.height }}
+              style={{ width: fit().width, height: fit().height }}
             >
               <Image
                 src={src()}
@@ -378,8 +381,8 @@ export function TranscriptImageLightbox() {
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{
                 position: "absolute",
-                top: margins.top + 10,
-                right: margins.right + 10,
+                top: margins().top + 10,
+                right: margins().right + 10,
                 width: mobile ? 40 : 32,
                 height: mobile ? 40 : 32,
                 alignItems: "center",

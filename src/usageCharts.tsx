@@ -244,20 +244,17 @@ function TokenMixCard(props: ReportProps) {
         </View>
         <View style={{ flexGrow: 1, flexBasis: 142, minWidth: 142, maxWidth: 230, gap: 9 }}>
           <Each of={props.report().tokens} key={(segment) => segment.key}>
-            {(item) => {
-              const segment = item();
-              return (
-                <View
-                  testID={"usage-token-legend-" + segment.key}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 7, opacity: hovered() === null || hovered() === segment.key ? 1 : 0.5 }}
-                >
-                  <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: tokenColor(segment.key), flexShrink: 0 }} />
-                  <Text style={{ flex: 1, minWidth: 0, color: palette.foreground, fontSize: 12, numberOfLines: 1 }}>{tokenLabel(segment.key)}</Text>
-                  <Text style={{ width: 44, textAlign: "right", color: palette.mutedForeground, fontSize: 11.5, ...tabular() }}>{formatShare(segment.share)}</Text>
-                  <Text style={{ width: 46, textAlign: "right", color: palette.foreground, fontSize: 12, fontWeight: "500", ...tabular() }}>{compactTokens(segment.tokens)}</Text>
-                </View>
-              );
-            }}
+            {(item) => (
+              <View
+                testID={"usage-token-legend-" + item().key}
+                style={{ flexDirection: "row", alignItems: "center", gap: 7, opacity: hovered() === null || hovered() === item().key ? 1 : 0.5 }}
+              >
+                <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: tokenColor(item().key), flexShrink: 0 }} />
+                <Text style={{ flex: 1, minWidth: 0, color: palette.foreground, fontSize: 12, numberOfLines: 1 }}>{tokenLabel(item().key)}</Text>
+                <Text style={{ width: 44, textAlign: "right", color: palette.mutedForeground, fontSize: 11.5, ...tabular() }}>{formatShare(item().share)}</Text>
+                <Text style={{ width: 46, textAlign: "right", color: palette.foreground, fontSize: 12, fontWeight: "500", ...tabular() }}>{compactTokens(item().tokens)}</Text>
+              </View>
+            )}
           </Each>
         </View>
       </View>
@@ -474,7 +471,7 @@ type RankedRow = {
   sublabel: string;
   tokens: number;
   share: number;
-  color: string;
+  color: () => string;
 };
 
 function ShareBar(props: { share: number; color: string }) {
@@ -507,24 +504,21 @@ function RankedCard(props: {
       </If>
       <View style={{ gap: 12 }}>
         <Each of={props.rows()} key={(row) => row.key}>
-          {(item) => {
-            const row = item();
-            return (
-              <View testID={row.testID} style={{ gap: 5 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                  <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                    <Text style={{ color: palette.foreground, fontSize: 12.5, fontWeight: "500", numberOfLines: 1 }}>{row.label}</Text>
-                    <If when={row.sublabel !== ""}>
-                      <Text style={{ color: palette.mutedForeground, fontSize: 10.5, numberOfLines: 1 }}>{row.sublabel}</Text>
-                    </If>
-                  </View>
-                  <Text style={{ color: palette.mutedForeground, fontSize: 11.5, ...tabular() }}>{formatShare(row.share)}</Text>
-                  <Text style={{ width: 52, textAlign: "right", color: palette.foreground, fontSize: 12.5, fontWeight: "500", ...tabular() }}>{compactTokens(row.tokens)}</Text>
+          {(item) => (
+            <View testID={item().testID} style={{ gap: 5 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                  <Text style={{ color: palette.foreground, fontSize: 12.5, fontWeight: "500", numberOfLines: 1 }}>{item().label}</Text>
+                  <If when={item().sublabel !== ""}>
+                    <Text style={{ color: palette.mutedForeground, fontSize: 10.5, numberOfLines: 1 }}>{item().sublabel}</Text>
+                  </If>
                 </View>
-                <ShareBar share={row.share} color={row.color} />
+                <Text style={{ color: palette.mutedForeground, fontSize: 11.5, ...tabular() }}>{formatShare(item().share)}</Text>
+                <Text style={{ width: 52, textAlign: "right", color: palette.foreground, fontSize: 12.5, fontWeight: "500", ...tabular() }}>{compactTokens(item().tokens)}</Text>
               </View>
-            );
-          }}
+              <ShareBar share={item().share} color={item().color()} />
+            </View>
+          )}
         </Each>
       </View>
       <If when={(props.more?.() ?? 0) > 0}>
@@ -542,7 +536,7 @@ function AgentShareCard(props: ReportProps) {
     sublabel: t("usageStats.threadsCount", { count: row.sessions }),
     tokens: row.tokens,
     share: row.share,
-    color: agentColor(row.agent),
+    color: () => agentColor(row.agent),
   })));
   return (
     <Surface testID="usage-agents-card" style={{ flex: 1, padding: 18, gap: 14, minWidth: 0 }}>
@@ -552,25 +546,22 @@ function AgentShareCard(props: ReportProps) {
       </View>
       <View style={{ gap: 12 }}>
         <Each of={rows()} key={(row) => row.key}>
-          {(item) => {
-            const row = item();
-            return (
-              <View testID={row.testID} style={{ gap: 5 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 }}>
-                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: row.color, flexShrink: 0 }} />
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={{ color: palette.foreground, fontSize: 12.5, numberOfLines: 1 }}>{row.label}</Text>
-                      <Text style={{ color: palette.mutedForeground, fontSize: 10.5, numberOfLines: 1 }}>{row.sublabel}</Text>
-                    </View>
+          {(item) => (
+            <View testID={item().testID} style={{ gap: 5 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 }}>
+                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: item().color(), flexShrink: 0 }} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={{ color: palette.foreground, fontSize: 12.5, numberOfLines: 1 }}>{item().label}</Text>
+                    <Text style={{ color: palette.mutedForeground, fontSize: 10.5, numberOfLines: 1 }}>{item().sublabel}</Text>
                   </View>
-                  <Text style={{ color: palette.mutedForeground, fontSize: 11.5, ...tabular() }}>{formatShare(row.share)}</Text>
-                  <Text style={{ width: 52, textAlign: "right", color: palette.foreground, fontSize: 12.5, fontWeight: "500", ...tabular() }}>{compactTokens(row.tokens)}</Text>
                 </View>
-                <ShareBar share={row.share} color={row.color} />
+                <Text style={{ color: palette.mutedForeground, fontSize: 11.5, ...tabular() }}>{formatShare(item().share)}</Text>
+                <Text style={{ width: 52, textAlign: "right", color: palette.foreground, fontSize: 12.5, fontWeight: "500", ...tabular() }}>{compactTokens(item().tokens)}</Text>
               </View>
-            );
-          }}
+              <ShareBar share={item().share} color={item().color()} />
+            </View>
+          )}
         </Each>
       </View>
     </Surface>
@@ -585,7 +576,7 @@ function ModelShareCard(props: ReportProps) {
     sublabel: row.provider ?? "",
     tokens: row.tokens,
     share: row.share,
-    color: palette.primary,
+    color: () => palette.primary,
   })));
   const more = () => Math.max(0, props.report().byModel.length - 8);
   return (
@@ -607,7 +598,7 @@ function ProjectShareCard(props: ReportProps) {
     sublabel: "",
     tokens: row.tokens,
     share: row.share,
-    color: palette.primary,
+    color: () => palette.primary,
   })));
   const more = () => Math.max(0, props.report().byProject.length - 8);
   return (
