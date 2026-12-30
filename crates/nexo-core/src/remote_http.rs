@@ -637,14 +637,23 @@ pub fn working_directory(target: &str) -> Option<String> {
         .filter(|d| !d.is_empty())
 }
 
-fn post_ticket(local: SocketAddr, token: &str) -> Result<(u16, Value), String> {
-    http_json(
+fn target_timeout(target: &str) -> Duration {
+    if target.starts_with(RELAY_TARGET_PREFIX) {
+        RELAY_TIMEOUT
+    } else {
+        PROBE_TIMEOUT
+    }
+}
+
+fn post_ticket(target: &str, local: SocketAddr, token: &str) -> Result<(u16, Value), String> {
+    http_json_with_timeout(
         "127.0.0.1",
         local.port(),
         "POST",
         TICKET_PATH,
         Some(token),
         Some(""),
+        target_timeout(target),
     )
 }
 
@@ -662,7 +671,7 @@ pub fn ticket(target: &str) -> Result<Value, String> {
         .get(target)
         .map(|s| (s.local, s.token.clone()));
     if let Some((local, token)) = existing {
-        if let Ok((200, answer)) = post_ticket(local, &token)
+        if let Ok((200, answer)) = post_ticket(target, local, &token)
             && answer.get("ok").and_then(Value::as_bool) == Some(true)
         {
             return Ok(ticket_payload(local, &answer));
@@ -677,7 +686,7 @@ pub fn ticket(target: &str) -> Result<Value, String> {
             .map(|s| s.token.clone())
             .ok_or_else(|| format!("no proxy open to {target}"))?
     };
-    let (status, answer) = post_ticket(local, &token)?;
+    let (status, answer) = post_ticket(target, local, &token)?;
     if status == 401 {
         disconnect(target);
         return Err("AUTH_REFUSED: pairing was revoked on the host; pair again".to_owned());
@@ -708,20 +717,25 @@ fn live_proxy(target: &str, token: &str) -> Option<SocketAddr> {
         disconnect(target);
         return None;
     }
-    let (status, _) = http_json(
+    let (status, _) = http_json_with_timeout(
         "127.0.0.1",
         local.0.port(),
         "GET",
         READINESS_PATH,
         Some(token),
         None,
+        target_timeout(target),
     )
     .ok()?;
     (status == 200).then_some(local.0)
 }
 
 fn resolve_remote(host: &str, port: u16) -> Result<SocketAddr, String> {
-    (host, port)
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    (bare, port)
         .to_socket_addrs()
         .map_err(|error| format!("could not resolve {host}:{port}: {error}"))?
         .next()
@@ -1010,11 +1024,15 @@ fn read_http_body<R: Read>(
             if size == 0 {
                 break;
             }
-            if body.len() + size > limit {
+            let next_len = body
+                .len()
+                .checked_add(size)
+                .ok_or_else(|| "response body over the size limit".to_owned())?;
+            if next_len > limit {
                 return Err("response body over the size limit".to_owned());
             }
             let start = body.len();
-            body.resize(start + size, 0);
+            body.resize(next_len, 0);
             reader
                 .read_exact(&mut body[start..])
                 .map_err(|error| format!("chunked response body read failed: {error}"))?;
@@ -1044,7 +1062,7 @@ fn read_http_body<R: Read>(
         if read == 0 {
             break;
         }
-        if body.len() + read > limit {
+        if body.len().checked_add(read).is_none_or(|n| n > limit) {
             return Err("response body over the size limit".to_owned());
         }
         body.extend_from_slice(&chunk[..read]);
@@ -1156,9 +1174,13 @@ struct LocalRequest {
     path: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    /// Any bytes already buffered after `\r\n\r\n` on an upgraded WebSocket
+    /// stream, handed to `WebSocketStream::from_partially_read` so pipelined
+    /// frames are never discarded.
+    leftover: Vec<u8>,
 }
 
-fn read_local_request(client: &mut TcpStream) -> Result<Option<LocalRequest>, String> {
+fn read_local_request<R: Read>(client: &mut R) -> Result<Option<LocalRequest>, String> {
     let mut reader = std::io::BufReader::new(client);
     let Some((start_line, headers)) = read_http_head(&mut reader)? else {
         return Ok(None);
@@ -1169,23 +1191,43 @@ fn read_local_request(client: &mut TcpStream) -> Result<Option<LocalRequest>, St
     if method.is_empty() || !path.starts_with('/') {
         return Err("malformed local HTTP request".to_owned());
     }
-    let length = header_value(&headers, "content-length")
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    if length > MAX_LOCAL_BODY_BYTES {
-        return Err("local request body over the bound".to_owned());
+    let is_upgrade = header_value(&headers, "upgrade")
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    if is_upgrade {
+        let leftover = reader.buffer().to_vec();
+        return Ok(Some(LocalRequest {
+            method,
+            path,
+            headers,
+            body: Vec::new(),
+            leftover,
+        }));
     }
-    let mut body = vec![0u8; length];
-    if length > 0 {
-        reader
-            .read_exact(&mut body)
-            .map_err(|error| format!("local request body read failed: {error}"))?;
-    }
+    let is_chunked = header_value(&headers, "transfer-encoding")
+        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"));
+    let body = if is_chunked {
+        read_http_body(&mut reader, &headers, MAX_LOCAL_BODY_BYTES)?
+    } else {
+        let length = header_value(&headers, "content-length")
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if length > MAX_LOCAL_BODY_BYTES {
+            return Err("local request body over the bound".to_owned());
+        }
+        let mut body = vec![0u8; length];
+        if length > 0 {
+            reader
+                .read_exact(&mut body)
+                .map_err(|error| format!("local request body read failed: {error}"))?;
+        }
+        body
+    };
     Ok(Some(LocalRequest {
         method,
         path,
         headers,
         body,
+        leftover: Vec::new(),
     }))
 }
 
@@ -1225,8 +1267,8 @@ fn relay_connection(
         id,
     };
     let _ = client.set_nodelay(true);
-    let _ = client.set_read_timeout(Some(Duration::from_secs(15)));
-    let _ = client.set_write_timeout(Some(Duration::from_secs(15)));
+    let _ = client.set_read_timeout(Some(Duration::from_secs(35)));
+    let _ = client.set_write_timeout(Some(Duration::from_secs(35)));
     let request = match read_local_request(&mut client) {
         Ok(Some(request)) => request,
         Ok(None) => return,
@@ -1243,7 +1285,7 @@ fn relay_connection(
             return;
         };
         if let Err(message) =
-            relay_ws_bridge(client, &request.path, &key, endpoint, code)
+            relay_ws_bridge(client, &request.path, &key, request.leftover, endpoint, code)
         {
             // The bridge either already answered or the socket is gone; nothing
             // further can be sent on a stream that may be closed.
@@ -1272,6 +1314,7 @@ fn relay_ws_bridge(
     mut client: TcpStream,
     path: &str,
     key: &str,
+    leftover: Vec<u8>,
     endpoint: &RelayEndpoint,
     code: &str,
 ) -> Result<(), String> {
@@ -1315,12 +1358,22 @@ fn relay_ws_bridge(
             .map_err(|error| format!("could not configure the local WebSocket: {error}"))?;
         let local_stream = tokio::net::TcpStream::from_std(client)
             .map_err(|error| format!("could not hand the local socket to tokio: {error}"))?;
-        let local_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
-            local_stream,
-            tokio_tungstenite::tungstenite::protocol::Role::Server,
-            None,
-        )
-        .await;
+        let local_ws = if leftover.is_empty() {
+            tokio_tungstenite::WebSocketStream::from_raw_socket(
+                local_stream,
+                tokio_tungstenite::tungstenite::protocol::Role::Server,
+                None,
+            )
+            .await
+        } else {
+            tokio_tungstenite::WebSocketStream::from_partially_read(
+                local_stream,
+                leftover,
+                tokio_tungstenite::tungstenite::protocol::Role::Server,
+                None,
+            )
+            .await
+        };
         let (mut local_sink, mut local_stream) = local_ws.split();
         let (mut relay_sink, mut relay_stream) = relay_ws.split();
         loop {
@@ -1377,11 +1430,23 @@ fn http_json(
     bearer: Option<&str>,
     body: Option<&str>,
 ) -> Result<(u16, Value), String> {
+    http_json_with_timeout(host, port, method, path, bearer, body, PROBE_TIMEOUT)
+}
+
+fn http_json_with_timeout(
+    host: &str,
+    port: u16,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, Value), String> {
     let addr = resolve_remote(host, port)?;
-    let mut stream = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
         .map_err(|error| format!("could not connect to {host}:{port}: {error}"))?;
-    let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
 
     let payload = body.unwrap_or("");
     let host_header = format_host_header(host, port);
@@ -1494,6 +1559,46 @@ mod tests {
         assert_eq!(checked_http_total(64, 128, 32 * 1024), Some(196));
         assert_eq!(checked_http_total(64, usize::MAX, 32 * 1024), None);
         assert_eq!(checked_http_total(64, 32 * 1024, 32 * 1024), None);
+    }
+
+    #[test]
+    fn read_http_body_rejects_chunk_size_overflow_without_panicking() {
+        let headers = vec![("transfer-encoding".to_owned(), "chunked".to_owned())];
+        let payload = format!("1\r\na\r\n{:x}\r\n", usize::MAX);
+        let mut cursor = std::io::Cursor::new(payload.as_bytes());
+        let err = read_http_body(&mut cursor, &headers, 1024)
+            .expect_err("overflowing chunk size must fail cleanly");
+        assert!(err.contains("size limit"), "{err}");
+    }
+
+    #[test]
+    fn target_timeout_uses_relay_timeout_for_relay_targets() {
+        assert_eq!(target_timeout("relay:env-1"), RELAY_TIMEOUT);
+        assert_eq!(target_timeout("http:env-1"), PROBE_TIMEOUT);
+    }
+
+    #[test]
+    fn read_local_request_preserves_pipelined_ws_bytes_and_decodes_chunked_post() {
+        let ws_raw = b"GET /ws?ticket=abc HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc\r\n\r\nPIPELINED";
+        let mut cursor = std::io::Cursor::new(&ws_raw[..]);
+        let req = read_local_request(&mut cursor)
+            .expect("parse ws request")
+            .expect("some");
+        assert_eq!(req.leftover, b"PIPELINED");
+
+        let chunked = b"POST /api/test HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        let mut cursor = std::io::Cursor::new(&chunked[..]);
+        let req = read_local_request(&mut cursor)
+            .expect("parse chunked post")
+            .expect("some");
+        assert_eq!(req.body, b"hello");
+    }
+
+    #[test]
+    fn resolve_remote_accepts_bracketed_ipv6_literals() {
+        let addr = resolve_remote("[::1]", 47821).expect("resolve bracketed ipv6");
+        assert_eq!(addr.port(), 47821);
+        assert!(addr.ip().is_ipv6());
     }
 
     #[test]
