@@ -2,7 +2,7 @@
   "name": "Nexo",
   "id": "dev.nexo.nsh",
   "version": "1.1.0",
-  "nsh": ">=0.11",
+  "nsh": ">=0.12",
   "schemes": [
     "nexo"
   ],

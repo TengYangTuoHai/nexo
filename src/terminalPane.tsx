@@ -155,10 +155,15 @@ export function TerminalPane(props: {
         selection = text;
         if (!text) shownSelection = "";
       }}
-      selectionMenu={[{
-        label: t("terminal.addToChat"),
-        onSelect: () => attachSelection(selection),
-      }]}
+      // NSH 0.12 replaces the system selection menu; keep its editing roles.
+      contextMenu={[
+        { role: "copy" },
+        { role: "selectAll" },
+        {
+          label: t("terminal.addToChat"),
+          onSelect: () => attachSelection(selection),
+        },
+      ]}
       onMouseUp={({ button, pagePosition }) => {
         const selected = selection;
         if (button !== "left" || !selected.trim() || selected === shownSelection) return;
