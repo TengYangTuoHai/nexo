@@ -59,6 +59,14 @@ export class DaemonOutcomeUnknown extends Error {
 export class DaemonTimeout extends DaemonOutcomeUnknown {
   constructor(message: string, commandId = "") { super(message, commandId); }
 }
+/** Refused locally before writing because the remote daemon's `welcome` did not
+ * advertise the capability required for this method. */
+export class DaemonUnsupportedCapability extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DaemonUnsupportedCapability";
+  }
+}
 
 type Pending = {
   requestId: string;
@@ -175,6 +183,14 @@ const METHOD_CAPABILITIES: Partial<Record<Method, CapabilityRequirement>> = {
     capability: "submissionProgress",
     message: "This environment's daemon needs an update to submit messages.",
   },
+  "environment.agents": {
+    capability: "agentSettings",
+    message: "This environment's daemon needs an update to configure agents.",
+  },
+  "environment.setAgent": {
+    capability: "agentSettings",
+    message: "This environment's daemon needs an update to configure agents.",
+  },
 };
 
 /** Whether a payload names a thread. The agent catalog is the one method whose
@@ -264,7 +280,7 @@ export class DaemonClient {
   request(method: Method, payload: JsonValue, options: RequestOptions = {}): Promise<Response> {
     if (!this.connection || this.state !== "live") return Promise.reject(new Error("the daemon is not connected"));
     const capabilityError = this.capabilityError(method, payload);
-    if (capabilityError !== null) return Promise.reject(new Error(capabilityError));
+    if (capabilityError !== null) return Promise.reject(new DaemonUnsupportedCapability(capabilityError));
     if (this.requests.size >= 128) return Promise.reject(new Error("too many pending daemon requests"));
     const commandId = options.commandId ?? randomUUID();
     const requestId = randomUUID();
@@ -498,6 +514,15 @@ export class DaemonClient {
   private scheduleReconnect(generation: number, attempt: number, detail: string, failure?: Error): void {
     if (generation !== this.generation) return;
     if (failure !== undefined && this.options.shouldReconnect !== undefined && !this.options.shouldReconnect(failure)) {
+      this.clearReceiptTimer();
+      for (const pending of this.requests.values()) {
+        this.finish(pending, this.lost(pending, failure.message));
+      }
+      for (const subscription of this.subscriptions.values()) {
+        subscription.reject(failure);
+      }
+      this.subscriptions.clear();
+      this.wireSubscriptions.clear();
       this.setState("down", failure.message);
       return;
     }

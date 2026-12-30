@@ -76,6 +76,10 @@ export function invalidateSettingsReads(): void {
 export function refreshSettingsAgents(environmentId: EnvironmentId, generation: number): void {
   const daemon = commandsForEnvironment(environmentId);
   if (daemon === null || !environmentReady(environmentId)) return;
+  if (!daemon.supportsAgentSettings()) {
+    noteAgentsUnsupported(true);
+    return;
+  }
   beginAgentsRead();
   void daemon
     .agentSettings()
@@ -86,7 +90,10 @@ export function refreshSettingsAgents(environmentId: EnvironmentId, generation: 
     })
     .catch((error: unknown) => {
       if (!settingsReadIsCurrent(generation)) return;
-      if (error instanceof DaemonFailure && error.code === "UNSUPPORTED") {
+      if (
+        error instanceof DaemonFailure &&
+        (error.code === "UNSUPPORTED_CAPABILITY" || error.code === "UNKNOWN_METHOD")
+      ) {
         noteAgentsUnsupported(true);
         return;
       }

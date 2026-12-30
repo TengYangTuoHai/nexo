@@ -790,4 +790,50 @@ describe("heartbeat self-healing", () => {
     expect(environmentReconnectDelayMs(3)).toBe(2_000);
     expect(environmentReconnectDelayMs(10)).toBe(30_000);
   });
+
+  test("environment.agents is gated by agentSettings capability and non-retryable failure fails pending mutations fast", async () => {
+    let tickets = 0;
+    const socket = new FakeSocket();
+    socket.give({ kind: "welcome", welcome: { ...welcome, capabilities: ["snapshot", "resume"] } });
+    const client = new DaemonClient({
+      ticket: async () => {
+        tickets += 1;
+        if (tickets === 1) return { endpoint: "127.0.0.1:1", ticket: "t" };
+        throw new EnvironmentConnectError("auth revoked", "AUTH_REFUSED");
+      },
+      open: async () => socket as never,
+      shouldReconnect: isRetryableEnvironmentError,
+      reconnectBaseMs: 0,
+      reconnectMaxMs: 0,
+      requestTimeoutMs: 60_000,
+    });
+    await client.start();
+
+    // 1. Without `agentSettings`, the request fails locally before writing anything.
+    const sentBefore = socket.sent.length;
+    let capErr: unknown = null;
+    try {
+      await client.request("environment.agents", {});
+    } catch (error) {
+      capErr = error;
+    }
+    expect(socket.sent.length).toBe(sentBefore);
+    expect(capErr instanceof Error).toBe(true);
+    expect((capErr as Error).name).toBe("DaemonUnsupportedCapability");
+
+    // 2. An in-flight mutation fails immediately (rather than hanging 60s) when
+    //    reconnect aborts with a non-retryable error.
+    const mutation = client.request("threads.rename", { threadId: "t-1", title: "X" });
+    await flush();
+    socket.fail("connection dropped");
+    let mutationErr: unknown = null;
+    try {
+      await mutation;
+    } catch (error) {
+      mutationErr = error;
+    }
+    expect(mutationErr instanceof Error).toBe(true);
+    expect(client.connectionState).toBe("down");
+    await client.stop();
+  });
 });

@@ -17,6 +17,7 @@ import {
   ProtocolViolation,
   checkCall,
   checkClientFrame,
+  checkDialog,
   checkErrorBody,
   checkMessage,
   checkProject,
@@ -446,5 +447,42 @@ describe("what the decoder refuses", () => {
     expect(
       violation(() => checkSubscribe({ subscriptionId: "s-1", scope: { kind: "thread", threadId: "t-1" } })),
     ).toBeTruthy();
+  });
+
+  test("omitted serde(default) fields from older protocol-v1 daemons default cleanly", () => {
+    const queue = checkQueue({
+      threadId: "t-1",
+      steering: [],
+      followUp: [{ id: "q-1", text: "older prompt" }],
+      throughSeq: 1,
+    });
+    expect(queue.followUp[0]).toEqual({ id: "q-1", text: "older prompt", promptText: "", files: [] });
+
+    const call = checkCall({
+      id: "c-1",
+      threadId: "t-1",
+      messageId: "m-1",
+      name: "read",
+      arguments: null,
+      state: "done",
+      output: "ok",
+      startedAtMs: 1,
+      endedAtMs: 2,
+      throughSeq: 1,
+    });
+    expect(call.details).toBeNull();
+
+    const dialog = checkDialog({
+      id: "d-1",
+      kind: "confirm",
+      title: "Approve",
+      message: null,
+      placeholder: null,
+      prefill: null,
+      options: [],
+      timeoutMs: null,
+      askedAtMs: 1,
+    });
+    expect(dialog.questions).toEqual([]);
   });
 });

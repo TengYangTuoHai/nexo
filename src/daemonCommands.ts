@@ -32,7 +32,7 @@
  */
 
 import type { DaemonClient, RequestOptions } from "./daemonClient";
-import { DaemonOutcomeUnknown } from "./daemonClient";
+import { DaemonOutcomeUnknown, DaemonUnsupportedCapability } from "./daemonClient";
 import {
   checkAgentSettings,
   checkPiProgram,
@@ -168,6 +168,11 @@ export class DaemonFailure extends Error {
     );
   }
 
+  /** The connected daemon did not advertise the capability required by `method`. */
+  static unsupported(method: Method, message: string): DaemonFailure {
+    return new DaemonFailure(method, "UNSUPPORTED_CAPABILITY", message, "never");
+  }
+
   /** An answer whose shape protocol 1 does not describe. */
   static badAnswer(method: Method, detail: string): DaemonFailure {
     return new DaemonFailure(
@@ -299,6 +304,13 @@ export class DaemonCommands {
    * socket when a method is unknown, so callers check this before asking. */
   supportsUsageHistory(): boolean {
     return this.transport.supports?.("usageHistory") === true;
+  }
+
+  /** Whether this daemon answers multi-agent configuration reads and writes.
+   * Older daemons close a socket when a method is unknown, so callers check
+   * this before asking. */
+  supportsAgentSettings(): boolean {
+    return this.transport.supports === undefined ? true : this.transport.supports("agentSettings");
   }
 
   /** The token-usage increases recorded by this daemon, optionally within a
@@ -953,9 +965,13 @@ export class DaemonCommands {
       response = await this.transport.request(method, payload, options);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw error instanceof DaemonOutcomeUnknown
-        ? DaemonFailure.unknown(method, detail, error.commandId)
-        : DaemonFailure.notSent(method, detail);
+      if (error instanceof DaemonOutcomeUnknown) {
+        throw DaemonFailure.unknown(method, detail, error.commandId);
+      }
+      if (error instanceof DaemonUnsupportedCapability) {
+        throw DaemonFailure.unsupported(method, detail);
+      }
+      throw DaemonFailure.notSent(method, detail);
     }
     if (!response.ok) throw DaemonFailure.refused(method, response);
     try {

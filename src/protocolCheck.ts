@@ -244,6 +244,29 @@ function optionalString(object: Record<string, unknown>, key: string, path: stri
   return value;
 }
 
+/** An optional string whose key may be omitted by older daemons (`#[serde(default)]`). */
+function defaultedOptionalString(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+): string | null {
+  if (!(key in object)) return null;
+  return optionalString(object, key, path);
+}
+
+/** An array whose key may be omitted or `null` in older protocol-v1 payloads (`#[serde(default)]`). */
+function defaultedList<T>(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  item: (value: unknown, path: string) => T,
+): T[] {
+  if (!(key in object)) return [];
+  const value = object[key];
+  if (value === null) return [];
+  return list(value, fieldPath(path, key), item);
+}
+
 /** A boolean whose key may be absent, which means the default the Rust side uses.
  *
  * The event log keeps whole payloads, so an event written before a field existed
@@ -632,8 +655,8 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     settledAtMs: optionalNumber(object, "settledAtMs", path),
     unsettledAtMs: optionalNumber(object, "unsettledAtMs", path),
     pinnedAtMs: optionalNumber(object, "pinnedAtMs", path),
-    archivedAtMs: optionalNumber(object, "archivedAtMs", path),
-    deletedAtMs: optionalNumber(object, "deletedAtMs", path),
+    archivedAtMs: defaultedNumber(object, "archivedAtMs", path),
+    deletedAtMs: defaultedNumber(object, "deletedAtMs", path),
     throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
@@ -662,7 +685,7 @@ function checkAskOption(value: unknown, path: string): AskOption {
   const object = record(value, path);
   return {
     label: requiredString(object, "label", path),
-    description: optionalString(object, "description", path),
+    description: defaultedOptionalString(object, "description", path),
   };
 }
 
@@ -672,13 +695,13 @@ function checkAskQuestion(value: unknown, path: string): AskQuestion {
     id: requiredString(object, "id", path),
     kind: enumField(object, "kind", path, ASK_KINDS),
     prompt: requiredString(object, "prompt", path),
-    description: optionalString(object, "description", path),
-    header: optionalString(object, "header", path),
-    options: list(field(object, "options", path), `${path}.options`, checkAskOption),
+    description: defaultedOptionalString(object, "description", path),
+    header: defaultedOptionalString(object, "header", path),
+    options: defaultedList(object, "options", path, checkAskOption),
     multiSelect: optionalBoolean(object, "multiSelect", path, false),
     freeform: optionalBoolean(object, "freeform", path, false),
-    placeholder: optionalString(object, "placeholder", path),
-    prefill: optionalString(object, "prefill", path),
+    placeholder: defaultedOptionalString(object, "placeholder", path),
+    prefill: defaultedOptionalString(object, "prefill", path),
     optional: optionalBoolean(object, "optional", path, false),
   };
 }
@@ -693,7 +716,7 @@ export function checkDialog(value: unknown, path = "value"): Dialog {
     placeholder: optionalString(object, "placeholder", path),
     prefill: optionalString(object, "prefill", path),
     options: stringListField(object, "options", path),
-    questions: list(field(object, "questions", path), `${path}.questions`, checkAskQuestion),
+    questions: defaultedList(object, "questions", path, checkAskQuestion),
     timeoutMs: optionalNumber(object, "timeoutMs", path),
     askedAtMs: number(object, "askedAtMs", path),
   };
@@ -792,7 +815,7 @@ export function checkCall(value: unknown, path = "value"): Call {
     arguments: (argumentsValue === null ? null : record(argumentsValue, `${path}.arguments`)) as JsonValue | null,
     state: enumField(object, "state", path, CALL_STATES),
     output: output === null ? null : string(output, `${path}.output`),
-    details: field(object, "details", path) as JsonValue | null,
+    details: ("details" in object ? object.details : null) as JsonValue | null,
     startedAtMs: optionalNumber(object, "startedAtMs", path),
     endedAtMs: optionalNumber(object, "endedAtMs", path),
     throughSeq: sequenceField(object, "throughSeq", path),
@@ -804,8 +827,8 @@ function checkQueuedPrompt(value: unknown, path: string): QueuedPrompt {
   return {
     id: requiredString(object, "id", path),
     text: requiredString(object, "text", path),
-    promptText: optionalString(object, "promptText", path) ?? "",
-    files: optionalList(object, "files", path, checkStoredFile),
+    promptText: defaultedString(object, "promptText", path, ""),
+    files: defaultedList(object, "files", path, checkStoredFile),
   };
 }
 

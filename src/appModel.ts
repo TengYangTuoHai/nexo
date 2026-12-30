@@ -1242,6 +1242,7 @@ function loadThreadThinkingLevels(
 export function refreshAgentSettings(environmentId: EnvironmentId): Promise<void> {
   const daemon = commandsForEnvironment(environmentId);
   if (daemon === null || !environmentReady(environmentId)) return Promise.resolve();
+  if (!daemon.supportsAgentSettings()) return Promise.resolve();
   return daemon
     .agentSettings()
     .then((snapshot) => {
