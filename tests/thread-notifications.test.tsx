@@ -173,4 +173,17 @@ describe("the announcer decides what reaches the system", () => {
     );
     expect(announced).toEqual([["local", "t-1", "completed"]]);
   });
+
+  test("an interrupted run this window asked to stop does not announce a failure", () => {
+    const { instance, announced } = announcer();
+    instance.observe("local", observation(), "Fix the login flow");
+    instance.quiet("local", "t-1", "run-1");
+    instance.observe("local", observation({ status: "interrupted", completedAt: "2026-01-01T00:00:02.000Z" }), "Fix the login flow");
+    expect(announced).toEqual([]);
+
+    // A genuine failure on a later run still announces.
+    instance.observe("local", observation({ latestRunId: "run-2" }), "Fix the login flow");
+    instance.observe("local", observation({ status: "failed", latestRunId: "run-2" }), "Fix the login flow");
+    expect(announced).toEqual([["local", "t-1", "error"]]);
+  });
 });

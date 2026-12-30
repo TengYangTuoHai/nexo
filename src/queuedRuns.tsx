@@ -158,7 +158,12 @@ export function QueueAction(props: {
   const tint = () => (props.disabled?.() === true ? palette.secondaryLabel : palette.mutedForeground);
   return (
     <View
-      onPress={props.onPress}
+      role="button"
+      disabled={props.disabled?.() === true}
+      onPress={() => {
+        if (props.disabled?.() === true) return;
+        props.onPress();
+      }}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       class="flex-row items-center"
       android={android ? { ripple: { color: m3.ripple } } : undefined}

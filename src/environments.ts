@@ -489,13 +489,13 @@ export function removeEnvironment(target: string): void {
   if (busy() !== null) return;
   busy.set(target);
   error.set(null);
-  void stopEnvironment(target);
   const answer = parse(native.remove(target));
   busy.set(null);
   if (!answer.ok) {
     error.set(answer.message ?? t("errors.couldNotRemove", { target }));
     return;
   }
+  void stopEnvironment(target);
   const next = { ...sessions() };
   delete next[target];
   sessions.set(next);
@@ -809,14 +809,17 @@ export async function startEnvironment(id: EnvironmentId, attempt = 0): Promise<
     reconnectMaxMs: ENVIRONMENT_RECONNECT_MAX_MS,
     shouldReconnect: target === null ? undefined : isRetryableEnvironmentError,
     onSnapshot: (snapshot) => {
+      if (generation !== generations.get(id)) return;
       applySnapshot(snapshot, id);
       hooks.onSnapshot?.(id, snapshot);
     },
     onUpdate: (events: ThreadEvent[]) => {
+      if (generation !== generations.get(id)) return;
       applyEvents(events, id);
       hooks.onUpdate?.(id, events);
     },
     onStoreChanged: () => {
+      if (generation !== generations.get(id)) return;
       clearProjection(id);
       hooks.onStoreChanged?.(id);
     },
@@ -825,6 +828,7 @@ export async function startEnvironment(id: EnvironmentId, attempt = 0): Promise<
       setState(id, state, state === "live" ? "" : detail);
     },
     onResync: (_subscriptionId, reason) => {
+      if (generation !== generations.get(id)) return;
       patchSession(id, { error: t("errors.snapshotRequested", { reason }) });
       hooks.onResync?.(id, reason);
     },

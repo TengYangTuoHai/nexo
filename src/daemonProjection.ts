@@ -723,20 +723,34 @@ function upsertCall(row: Row, call: Call): boolean {
   const rendered = callFromProtocol(call);
   const index = row.messageIndex.get(call.messageId);
   const message = index === undefined ? undefined : row.messages[index];
-  if (message) {
+  if (message && index !== undefined) {
     const calls = message.calls ?? [];
-    const index = calls.findIndex(entry => entry.id === call.id);
-    message.calls = index < 0 ? [...calls, rendered] : calls.map((entry, position) => position === index ? rendered : entry);
+    const callPos = calls.findIndex(entry => entry.id === call.id);
+    const nextCalls =
+      callPos < 0
+        ? [...calls, rendered]
+        : calls.map((entry, position) => (position === callPos ? rendered : entry));
+    let nextParts = message.parts;
     if (message.parts !== undefined) {
       const position = message.parts.findIndex((part) => part.kind === "call" && part.call.id === call.id);
-      if (position < 0) message.parts = [...message.parts, { kind: "call", call: rendered }];
-      else message.parts = message.parts.map((part, partIndex) =>
-        partIndex === position ? { kind: "call", call: rendered } : part);
+      nextParts =
+        position < 0
+          ? [...message.parts, { kind: "call", call: rendered }]
+          : message.parts.map((part, partIndex) =>
+              partIndex === position ? { kind: "call", call: rendered } : part,
+            );
     }
-    // The message mutates in place, so a cache holding a copy of it goes stale.
-    // The array itself is tied to the version and stays.
+    // Replace the message object immutably so `timeline.ts`'s `lastPrefix`
+    // identity check and `projectedMessages`'s versioned cache see late call
+    // updates instead of serving a stale running call.
+    row.messages[index] = {
+      ...message,
+      calls: nextCalls,
+      ...(nextParts === undefined ? {} : { parts: nextParts }),
+    };
     row.streamingCache = null;
     row.viewVersion += 1;
+    if (row.streaming?.id !== message.id) row.messagesVersion += 1;
     return true;
   }
   row.waitingCalls.set(call.id, call);

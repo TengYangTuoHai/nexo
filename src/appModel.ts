@@ -988,6 +988,18 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   if (leaving !== id || environment !== previousEnvironment) loadComposerDraft();
   // The person is looking at the thread, so its banner has nothing left to say.
   if (environment !== null) dismissThreadNotification(environment, id);
+
+  /* Already reading this thread on this daemon. Check before tearing down
+   * thinking levels, inline rename, or open pickers so clicking the active
+   * thread or surviving a background reconnect does not destroy live UI state. */
+  if (
+    leaving === id &&
+    environment === previousEnvironment &&
+    (daemon === null || threadSubscription.heldBy(daemon))
+  ) {
+    return;
+  }
+
   if (leaving !== id) clearTranscriptDisclosure();
   cancelTitleMenu();
   renaming.set(null);
@@ -998,10 +1010,6 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   clearThinkingLevels();
   clearAgentPresets();
   queueExpanded.set(false);
-
-  /* Already reading this thread on this daemon. A missing owner means the
-   * subscription was dropped by its environment, and opening it again restores it. */
-  if (leaving === id && (daemon === null || threadSubscription.heldBy(daemon))) return;
   probeWorkspace();
   /* The old thread stops being read before the new one starts: the daemon drops a
    * subscription's cursor when it unsubscribes, and two live thread subscriptions
@@ -1138,6 +1146,10 @@ function leaveCatalogScope(): void {
   clearCatalogFetching();
 }
 
+/** Per-agent invalidation epoch so `invalidateAgentCatalog` discards any
+ * in-flight probe against an old binary path or enabled state. */
+const catalogAgentEpoch = new Map<AgentKind, number>();
+
 /** Reads one agent's live catalog, joining a read already in flight for the same
  * scope. A catalog answered once per scope is not asked again; a failure leaves it
  * eligible for the next attempt. */
@@ -1150,6 +1162,7 @@ function loadCatalogAgent(
   if (pending !== undefined) return pending;
   if (catalogLoaded.has(agent)) return Promise.resolve(true);
 
+  const agentEpoch = catalogAgentEpoch.get(agent) ?? 0;
   setCatalogFetching(agent, true);
   const request = scope.threadId === null
     ? scope.daemon.catalog(agent, scope.workspace)
@@ -1157,7 +1170,9 @@ function loadCatalogAgent(
   let loading: Promise<boolean>;
   loading = request
     .then((answer) => {
-      if (!catalogScopeIsCurrent(scope, generation)) return false;
+      if (!catalogScopeIsCurrent(scope, generation) || (catalogAgentEpoch.get(agent) ?? 0) !== agentEpoch) {
+        return false;
+      }
       noteAvailableModels(agent, answer.data);
       syncRememberedModel(scope.environment, agent);
       focusModel(scope.threadId === null ? preferredModel(scope.environment) : currentShell()?.model ?? null);
@@ -1168,7 +1183,7 @@ function loadCatalogAgent(
       return true;
     })
     .catch((error: unknown) => {
-      if (catalogScopeIsCurrent(scope, generation)) {
+      if (catalogScopeIsCurrent(scope, generation) && (catalogAgentEpoch.get(agent) ?? 0) === agentEpoch) {
         setCatalogFetching(agent, false);
         reportFailure("pi.availableModels", error);
       }
@@ -1257,7 +1272,9 @@ export function refreshAgentSettings(environmentId: EnvironmentId): Promise<void
  * changed in Settings so the next picker open probes the updated executable. */
 export function invalidateAgentCatalog(environmentId: EnvironmentId, agent: AgentKind): void {
   if (catalogEnvironment !== environmentId) return;
+  catalogAgentEpoch.set(agent, (catalogAgentEpoch.get(agent) ?? 0) + 1);
   catalogLoaded.delete(agent);
+  catalogInFlight.delete(agent);
   catalogCachesRead.delete(agent);
   clearAgentCatalog(agent);
 }
@@ -1610,6 +1627,8 @@ export function pickModel(model: CatalogModel) {
     });
 }
 
+const threadThinkingPicks = new Map<string, number>();
+
 /** Sets the session's thinking level. Pi answers with success alone, so the level
  * the row mirrors comes back from the daemon's re-read of the session. */
 export function pickThinkingLevel(level: string) {
@@ -1624,16 +1643,21 @@ export function pickThinkingLevel(level: string) {
   const daemon = commandsForThread(id);
   if (daemon === null) return;
   const environment = currentShell()?.environmentId ?? activeEnvironmentId();
+  const pick = (threadThinkingPicks.get(id) ?? 0) + 1;
+  threadThinkingPicks.set(id, pick);
   void daemon
     .setThinkingLevel(id, level)
     .then(() => {
+      if (threadThinkingPicks.get(id) !== pick) return;
       /* The level is the user's choice for the sessions that follow on this
        * machine too, not only this thread's. */
       rememberThinkingLevel(environment, level);
     })
-    .then(() => daemon.refreshState(id))
+    .then(() => (threadThinkingPicks.get(id) === pick ? daemon.refreshState(id) : null))
     .catch((error: unknown) => {
-      if (activeThreadId() === id) reportFailure("pi.setThinkingLevel", error);
+      if (activeThreadId() === id && threadThinkingPicks.get(id) === pick) {
+        reportFailure("pi.setThinkingLevel", error);
+      }
     });
 }
 
@@ -2518,11 +2542,20 @@ export function pickAgentPreset(preset: string): void {
   }
   const daemon = commandsForThread(id);
   if (daemon === null) return;
+  const request = ++agentPresetsRequest;
   void daemon
     .setAgentPreset(id, preset)
-    .then(() => daemon.availableAgentPresets(id))
-    .then((answer) => noteAgentPresets(answer.data))
-    .catch((error: unknown) => reportFailure("pi.setAgentPreset", error));
+    .then(() => (request === agentPresetsRequest && activeThreadId() === id ? daemon.availableAgentPresets(id) : null))
+    .then((answer) => {
+      if (answer !== null && request === agentPresetsRequest && activeThreadId() === id) {
+        noteAgentPresets(answer.data);
+      }
+    })
+    .catch((error: unknown) => {
+      if (request === agentPresetsRequest && activeThreadId() === id) {
+        reportFailure("pi.setAgentPreset", error);
+      }
+    });
 }
 
 /** Branches a thread's conversation into a new thread and opens it.

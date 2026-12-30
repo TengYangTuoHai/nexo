@@ -166,7 +166,11 @@ export function createThreadAnnouncer(options: {
 
       const kind = notificationFor(prior, next);
       if (kind === null) return;
-      if (kind === "completed" && stoppedRun !== undefined && stoppedRun === next.latestRunId) {
+      if (
+        stoppedRun !== undefined &&
+        stoppedRun === next.latestRunId &&
+        (kind === "completed" || (kind === "error" && next.status === "interrupted"))
+      ) {
         stopped.delete(key);
         return;
       }

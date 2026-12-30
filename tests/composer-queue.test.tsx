@@ -80,6 +80,19 @@ describe("queue changes", () => {
       { text: "edited", promptText: "", files: [] },
     ]);
   });
+  test("cancelling an edit against the post-removal queue does not delete the shifted next prompt", () => {
+    // Begin editing q2 ("QUEUE_ALPHA", index 0): daemon removes q2 so q3
+    // ("QUEUE_BETA") shifts down to index 0.
+    const edited = rows()[1];
+    const afterRemoval = queueSnapshot(
+      [{ id: "q1", text: "QUEUE_GAMMA" }],
+      [{ id: "q3", text: "QUEUE_BETA" }],
+    );
+    expect(requeueAfterEdit(afterRemoval, edited, "QUEUE_ALPHA").followUp).toEqual([
+      { text: "QUEUE_BETA", promptText: "QUEUE_BETA", files: [] },
+      { text: "QUEUE_ALPHA", promptText: "QUEUE_ALPHA", files: [] },
+    ]);
+  });
 });
 
 describe("where a queued prompt shows", () => {

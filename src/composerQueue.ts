@@ -69,9 +69,14 @@ export type QueueRewriteItem = {
 };
 export type QueueRewrite = { steering: QueueRewriteItem[]; followUp: QueueRewriteItem[] };
 
+function isTargetRow(row: QueuedPrompt, target: QueuedPrompt): boolean {
+  if (target.id !== "" && row.id !== "") return row.id === target.id;
+  return row.kind === target.kind && row.index === target.index;
+}
+
 /** Remove one row, keeping the order of everything else. */
 export function withoutQueued(rows: readonly QueuedPrompt[], target: QueuedPrompt): QueueRewrite {
-  return rewriteOf(rows.filter((row) => !(row.kind === target.kind && row.index === target.index)));
+  return rewriteOf(rows.filter((row) => !isTargetRow(row, target)));
 }
 
 /** Take one row out of the queue and hand its text back to the composer, as T3
@@ -90,7 +95,7 @@ export function promoteQueued(
   rows: readonly QueuedPrompt[],
   target: QueuedPrompt,
 ): { rewrite: QueueRewrite; text: string } {
-  const kept = rows.filter((row) => !(row.kind === target.kind && row.index === target.index));
+  const kept = rows.filter((row) => !isTargetRow(row, target));
   return { rewrite: rewriteOf(kept), text: target.text };
 }
 
@@ -101,7 +106,7 @@ export function requeueAfterEdit(
   target: QueuedPrompt,
   text: string,
 ): QueueRewrite {
-  const kept = rows.filter((row) => !(row.kind === target.kind && row.index === target.index));
+  const kept = rows.filter((row) => !isTargetRow(row, target));
   const next = rewriteOf(kept);
   const item = {
     text,

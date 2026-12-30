@@ -603,12 +603,16 @@ describe("the daemon projection follows live events", () => {
     expect(projectedMessages("t-1")).toEqual([]);
 
     applyEvent(event({ kind: "messageUpsert", message: messageRow({ id: "m-2", role: "assistant", content: "Looking." }) }));
-    const rows = projectedMessages("t-1");
-    expect(rows.length).toBe(1);
-    expect(rows[0].calls?.map((call) => [call.id, call.running])).toEqual([["call-1", true]]);
+    const beforeRows = projectedMessages("t-1");
+    const beforeMessage = beforeRows[0];
+    expect(beforeRows.length).toBe(1);
+    expect(beforeMessage.calls?.map((call) => [call.id, call.running])).toEqual([["call-1", true]]);
 
     applyEvent(event({ kind: "callUpsert", call: callRow({ state: "done", output: "App.tsx\n" }) }));
-    expect(projectedMessages("t-1")[0].calls).toEqual([
+    const afterRows = projectedMessages("t-1");
+    expect(afterRows).not.toBe(beforeRows);
+    expect(afterRows[0]).not.toBe(beforeMessage);
+    expect(afterRows[0].calls).toEqual([
       {
         id: "call-1",
         name: "bash",
