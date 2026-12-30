@@ -257,6 +257,12 @@ impl Store {
         self.worker.call(read::all_threads)
     }
 
+    /// Every thread row including deleted ones (live threads first), so
+    /// transcript usage scans can attribute and deduplicate deleted threads.
+    pub fn all_threads_including_deleted(&self) -> Result<Vec<ThreadShell>, StoreError> {
+        self.worker.call(read::all_threads_including_deleted)
+    }
+
     /// Every live thread with its projector counters and latest usage, loaded
     /// in a single query for daemon startup hydration.
     pub fn hydrate_threads(&self) -> Result<Vec<(ThreadShell, IdCounters, Option<Usage>)>, StoreError> {

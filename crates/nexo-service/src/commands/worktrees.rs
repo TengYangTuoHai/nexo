@@ -112,9 +112,11 @@ impl Service {
             return Err(ServiceError::Refused(error));
         }
 
-        // The runtime goes first: removing a checkout under a running Pi leaves a
-        // process whose working directory no longer exists.
+        // The runtime and thread terminals go first: removing a checkout under
+        // a running agent or shell leaves processes whose working directory no
+        // longer exists.
         self.close_runtime(&thread_id);
+        self.close_thread_terminals(&thread_id);
         self.workspace
             .remove_worktree(&repo, &path)
             .map_err(ServiceError::BadRequest)?;
@@ -183,10 +185,14 @@ impl Service {
                 "{path} is not a checkout of {repo}"
             )));
         }
+        // Persist the canonical path Git knows, so sibling threads referencing
+        // the same checkout via a symlink alias share the same identity when
+        // `workspace.removeWorktree` checks `other_thread_on_worktree`.
+        let canonical = wanted.to_string_lossy().into_owned();
         // The branch is Git's fact about that checkout, not something the client
         // gets to assert, and not the shortened name `workspace.probe` reports for a
         // menu — a thread's row has to name the branch the way Git does.
-        let branch = self.workspace.worktree_branch(&path);
+        let branch = self.workspace.worktree_branch(&canonical);
 
         // The row moves before the process does, so a crash between the two leaves
         // a thread that points at the checkout the user asked for rather than one
@@ -198,7 +204,12 @@ impl Service {
             Some(&request.command_id),
             None,
             |projector| {
-                Ok(projector.set_workspace(&thread_id, branch.clone(), Some(path.clone()), at_ms))
+                Ok(projector.set_workspace(
+                    &thread_id,
+                    branch.clone(),
+                    Some(canonical.clone()),
+                    at_ms,
+                ))
             },
         )?;
 
@@ -206,7 +217,7 @@ impl Service {
         // starts the right one and stops the one that no longer matches the row.
         self.open_runtime(
             &thread_id,
-            std::path::Path::new(&path),
+            std::path::Path::new(&canonical),
             shell.agent,
             shell.work_mode.clone(),
             crate::resume_of(&shell).as_deref(),
@@ -215,7 +226,7 @@ impl Service {
 
         Ok(json!({
             "threadId": thread_id,
-            "worktreePath": path,
+            "worktreePath": canonical,
             "branch": branch,
         }))
     }

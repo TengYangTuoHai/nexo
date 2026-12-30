@@ -33,9 +33,9 @@ impl Service {
             // is the same turn when its thread and token buckets match
             // and its times are within two minutes of each other.
             type UsageDedupeKey<'a> = (&'a str, &'a str, u64, u64, u64, u64);
-            let mut live_by_key: HashMap<UsageDedupeKey<'_>, Vec<i64>> =
+            let mut live_by_key: HashMap<UsageDedupeKey<'_>, Vec<usize>> =
                 HashMap::with_capacity(records.len());
-            for row in &records {
+            for (index, row) in records.iter().enumerate() {
                 live_by_key
                     .entry((
                         row.thread_id.as_str(),
@@ -46,8 +46,9 @@ impl Service {
                         row.cache_write_tokens,
                     ))
                     .or_default()
-                    .push(row.at_ms);
+                    .push(index);
             }
+            let mut consumed = vec![false; records.len()];
             let mut merged = Vec::new();
             for record in scanned {
                 let matched = live_by_key
@@ -59,12 +60,14 @@ impl Service {
                         record.cache_read_tokens,
                         record.cache_write_tokens,
                     ))
-                    .is_some_and(|times| {
-                        times
-                            .iter()
-                            .any(|&at_ms| at_ms.abs_diff(record.at_ms) <= 120_000)
+                    .and_then(|indices| {
+                        indices.iter().copied().find(|&index| {
+                            !consumed[index] && records[index].at_ms.abs_diff(record.at_ms) <= 120_000
+                        })
                     });
-                if !matched {
+                if let Some(index) = matched {
+                    consumed[index] = true;
+                } else {
                     merged.push(record);
                 }
             }
@@ -86,7 +89,7 @@ impl Service {
         since_ms: Option<i64>,
         until_ms: Option<i64>,
     ) -> Result<Vec<UsageRecord>, ServiceError> {
-        let threads = self.store.threads()?;
+        let threads = self.store.all_threads_including_deleted()?;
         let projects = self.store.projects()?;
         let project_by_id: HashMap<&str, &str> = projects
             .iter()

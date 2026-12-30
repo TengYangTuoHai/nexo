@@ -3410,3 +3410,82 @@ fn hydrate_threads_and_other_thread_on_worktree_return_expected_rows() {
         Some("t-2".to_owned())
     );
 }
+
+#[test]
+fn recover_clears_received_command_receipts_so_open_commands_does_not_stick() {
+    let dir = TempDir::new("recover-received");
+    let store = dir.open();
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(shell(START)),
+            }],
+        ))
+        .expect("append thread");
+
+    // Simulate a daemon crash between `claim_command` (state='received') and
+    // `dispatch_command` (state='dispatching').
+    store
+        .claim_command(
+            "cmd-crashed-before-dispatch",
+            "threads.submit",
+            Some(THREAD),
+            &json!({ "threadId": THREAD }),
+            START + 1,
+        )
+        .expect("claim");
+    assert_eq!(store.open_commands(THREAD).expect("open before recover"), 1);
+
+    store.recover(START + 100).expect("recover");
+    assert_eq!(
+        store.open_commands(THREAD).expect("open after recover"),
+        0,
+        "an orphaned received receipt must not permanently lock the thread"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn other_thread_on_worktree_matches_symlink_aliases() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("wt-symlink");
+    let real_wt = dir.path().join("real-wt");
+    let alias_wt = dir.path().join("alias-wt");
+    std::fs::create_dir_all(&real_wt).expect("mkdir");
+    symlink(&real_wt, &alias_wt).expect("symlink");
+
+    let store = dir.open();
+    let mut t1 = shell(START);
+    t1.worktree_path = Some(real_wt.to_string_lossy().into_owned());
+    let mut t2 = shell(START + 1);
+    t2.id = "t-2".to_owned();
+    t2.worktree_path = Some(alias_wt.to_string_lossy().into_owned());
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(t1),
+            }],
+        ))
+        .expect("append t1");
+    store
+        .append(Append::new(
+            "t-2",
+            START + 1,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(t2),
+            }],
+        ))
+        .expect("append t2");
+
+    assert_eq!(
+        store
+            .other_thread_on_worktree(THREAD, &real_wt.to_string_lossy())
+            .expect("canonical match"),
+        Some("t-2".to_owned())
+    );
+}

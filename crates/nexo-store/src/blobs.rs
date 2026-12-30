@@ -266,33 +266,49 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     let mut at = 2;
-    while at + 9 <= bytes.len() {
+    while at < bytes.len() {
         if bytes[at] != 0xFF {
             at += 1;
             continue;
         }
-        let marker = bytes[at + 1];
-        // Standalone markers carry no length, and SOS begins the scan: the frame
-        // header this reads precedes both.
-        if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
-            at += 2;
+        // ITU-T T.81 B.1.1.2 allows arbitrary 0xFF fill bytes before any marker.
+        while at < bytes.len() && bytes[at] == 0xFF {
+            at += 1;
+        }
+        if at >= bytes.len() {
+            return None;
+        }
+        let marker = bytes[at];
+        at += 1;
+        // Stuffed zero byte or standalone markers carry no length; SOS/EOI end
+        // the header region before any scan data.
+        if marker == 0x00 || marker == 0xD8 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
             continue;
         }
         if marker == 0xDA || marker == 0xD9 {
             return None;
         }
-        let length = u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
+        if at + 2 > bytes.len() {
+            return None;
+        }
+        let length = u16::from_be_bytes([bytes[at], bytes[at + 1]]) as usize;
         if length < 2 {
             return None;
         }
         let is_frame = matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
         if is_frame {
-            // SOFn: precision, height, width, components.
-            let height = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]) as u32;
-            let width = u16::from_be_bytes([bytes[at + 7], bytes[at + 8]]) as u32;
+            // SOFn: length(2), precision(1), height(2), width(2), components(1).
+            if at + 7 > bytes.len() {
+                return None;
+            }
+            let height = u16::from_be_bytes([bytes[at + 3], bytes[at + 4]]) as u32;
+            let width = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]) as u32;
             return (width > 0 && height > 0).then_some((width, height));
         }
-        at += 2 + length;
+        if at + length > bytes.len() {
+            return None;
+        }
+        at += length;
     }
     None
 }
@@ -430,6 +446,12 @@ mod tests {
             0x58, 0x03, 0x20, 0x03,
         ];
         assert_eq!(image_dimensions(&jpeg), Some((800, 600)));
+        let padded_jpeg = [
+            0xFF, 0xD8, 0xFF, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xC0, 0x00,
+            0x08, 0x08, 0x01, 0xE0, 0x02, 0x80, 0x03,
+        ];
+        assert_eq!(image_dimensions(&padded_jpeg), Some((640, 480)));
+        assert_eq!(image_mime(&padded_jpeg), Some("image/jpeg"));
         assert_eq!(image_dimensions(b"not an image"), None);
     }
 }

@@ -139,6 +139,106 @@ fn usage_list_scans_agent_transcripts_for_history_the_live_meter_missed() {
 }
 
 #[test]
+fn usage_list_does_not_double_count_deleted_threads_or_collapse_identical_turns() {
+    use nexo_proto::entities::Usage;
+    use nexo_proto::events::EventBody;
+    use nexo_store::Append;
+
+    let harness = Harness::new("usage-dedup-deleted");
+    let session_uuid = "11b2b099-c0d5-7091-af96-57cc34d677b9";
+    let session_dir = harness
+        .scratch
+        .path()
+        .join("usage-home")
+        .join(".pi")
+        .join("agent")
+        .join("sessions")
+        .join("--ws--");
+    std::fs::create_dir_all(&session_dir).expect("session dir");
+    let session_file = session_dir.join(format!("2026-12-22T14-46-02-946Z_{session_uuid}.jsonl"));
+    // Two distinct turns with identical token buckets within 2 minutes.
+    std::fs::write(
+        &session_file,
+        format!(
+            "{{\"type\":\"session\",\"id\":\"{session_uuid}\"}}\n\
+             {{\"type\":\"message\",\"id\":\"m1\",\"timestamp\":\"2026-12-22T14:46:02.000Z\",\"message\":{{\"role\":\"assistant\",\"provider\":\"magpie\",\"model\":\"muse-glimmer\",\"api\":\"openai-completions\",\"usage\":{{\"input\":500,\"output\":50,\"cacheRead\":10,\"cacheWrite\":0}}}}}}\n\
+             {{\"type\":\"message\",\"id\":\"m2\",\"timestamp\":\"2026-12-22T14:46:30.000Z\",\"message\":{{\"role\":\"assistant\",\"provider\":\"magpie\",\"model\":\"muse-glimmer\",\"api\":\"openai-completions\",\"usage\":{{\"input\":500,\"output\":50,\"cacheRead\":10,\"cacheWrite\":0}}}}}}\n"
+        ),
+    )
+    .expect("write transcript");
+
+    // Create a thread tied to that session file, record live usage for the first
+    // turn only (2026-12-22T14:46:02Z = 1_797_950_762_000 ms), then delete it.
+    let created = harness.request(
+        "cmd-create-usage-thread",
+        Method::ThreadsCreate,
+        json!({ "title": "Will delete", "agent": "pi" }),
+    );
+    assert!(created.ok, "{created:?}");
+    let thread_id = created.data.expect("data")["thread"]["id"]
+        .as_str()
+        .expect("thread id")
+        .to_owned();
+    harness
+        .service
+        .ingest(
+            &thread_id,
+            &nexo_core::bridge::Record {
+                epoch: "usage-test".into(),
+                epoch_seq: 1,
+                value: json!({
+                    "type": "response",
+                    "command": "get_state",
+                    "success": true,
+                    "data": {
+                        "sessionFile": session_file.to_string_lossy(),
+                        "sessionId": session_uuid,
+                    }
+                }),
+            },
+        )
+        .expect("ingest session state");
+    let turn_ms = 1_797_950_762_000_i64;
+    harness
+        .store
+        .append(Append::new(
+            &thread_id,
+            turn_ms,
+            vec![EventBody::UsageReplace {
+                usage: Usage {
+                    thread_id: thread_id.clone(),
+                    input_tokens: Some(500),
+                    output_tokens: Some(50),
+                    cache_read_tokens: Some(10),
+                    cache_write_tokens: Some(0),
+                    context_used: None,
+                    context_size: None,
+                    through_seq: nexo_proto::Seq::ZERO,
+                },
+            }],
+        ))
+        .expect("record live usage");
+
+    let deleted = harness.request(
+        "cmd-delete-usage-thread",
+        Method::ThreadsDelete,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(deleted.ok, "{deleted:?}");
+
+    let answer = harness.request("cmd-usage-after-delete", Method::UsageList, json!({}));
+    assert!(answer.ok, "{answer:?}");
+    let records = answer.data.expect("data")["records"]
+        .as_array()
+        .cloned()
+        .expect("records");
+    // Expect exactly 2 records: 1 live row (deduped against scanned m1) + 1
+    // scanned row for m2 (not double-counted as 3, and m2 not swallowed as 1).
+    assert_eq!(records.len(), 2, "expected 2 records (1 live + 1 unrecorded), got {records:?}");
+    assert!(records.iter().all(|r| r["threadId"] == json!(thread_id)));
+}
+
+#[test]
 fn the_fold_commits_one_draft_for_a_burst_and_flushes_before_final() {
     let harness = Harness::new("stream-batch");
     let id = dormant_thread(&harness);

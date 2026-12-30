@@ -507,6 +507,13 @@ impl crate::Store {
                     tag_state(ReceiptState::Dispatching)?,
                 ],
             )?;
+            // A receipt still in `received` never crossed `dispatch_command`, so
+            // no side effect occurred; removing it prevents `open_commands` from
+            // permanently locking the thread out of future submissions.
+            transaction.execute(
+                "DELETE FROM command_receipts WHERE state = ?1",
+                params![tag_state(ReceiptState::Received)?],
+            )?;
 
             transaction.commit()?;
             notify(&listener, &published);

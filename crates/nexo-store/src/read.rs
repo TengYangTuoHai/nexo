@@ -190,6 +190,25 @@ pub fn all_threads(connection: &Connection) -> Result<Vec<ThreadShell>, StoreErr
     Ok(out)
 }
 
+/// Every thread row including deleted ones (live threads first), used when
+/// attributing historical transcript files to the Nexo thread that owns them so
+/// deleted threads are not double-counted in `usage.list`.
+pub fn all_threads_including_deleted(
+    connection: &Connection,
+) -> Result<Vec<ThreadShell>, StoreError> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {} FROM threads t LEFT JOIN runs r ON r.id = t.run_id \
+         ORDER BY (t.deleted_at_ms IS NOT NULL) ASC, {THREAD_ORDER}",
+        rows::THREAD_JOIN_COLUMNS
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(rows::read_thread_joined(row)?);
+    }
+    Ok(out)
+}
+
 /// Every live thread with its projector counters and latest usage, in one query
 /// for startup hydration.
 pub fn hydrate_threads(
@@ -222,19 +241,41 @@ pub fn hydrate_threads(
 }
 
 /// Returns another live thread id that uses `worktree_path`, if any.
+/// Compares both raw paths and canonicalized paths so symlink aliases (such as
+/// `/var` vs `/private/var` on macOS) cannot miss another thread sharing the
+/// same checkout.
 pub fn other_thread_on_worktree(
     connection: &Connection,
     exclude_thread_id: &str,
     worktree_path: &str,
 ) -> Result<Option<String>, StoreError> {
-    Ok(connection
+    if let Some(exact) = connection
         .prepare_cached(
             "SELECT id FROM threads \
              WHERE id != ?1 AND deleted_at_ms IS NULL AND worktree_path = ?2 \
              LIMIT 1",
         )?
         .query_row(params![exclude_thread_id, worktree_path], |row| row.get(0))
-        .optional()?)
+        .optional()?
+    {
+        return Ok(Some(exact));
+    }
+    let Ok(wanted) = std::fs::canonicalize(worktree_path) else {
+        return Ok(None);
+    };
+    let mut statement = connection.prepare_cached(
+        "SELECT id, worktree_path FROM threads \
+         WHERE id != ?1 AND deleted_at_ms IS NULL AND worktree_path IS NOT NULL",
+    )?;
+    let mut rows = statement.query(params![exclude_thread_id])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let candidate: String = row.get(1)?;
+        if std::fs::canonicalize(&candidate).is_ok_and(|path| path == wanted) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 /// Every live thread a project has, newest first. A deleted thread is not among
