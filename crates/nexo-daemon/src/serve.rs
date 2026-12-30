@@ -556,7 +556,14 @@ fn spawn_accept_loop(
                             Ok(Outcome::Answered) => {}
                             Ok(Outcome::Upgraded { stream: socket, owner }) => {
                                 drop(permit);
-                                session::run(socket, context, owner)
+                                let check_relay = Arc::clone(&relay);
+                                session::run_checked(socket, context, owner, move |client_id| {
+                                    if crate::relay::is_relay_owner(client_id) {
+                                        check_relay.is_session_owner_active(client_id)
+                                    } else {
+                                        true
+                                    }
+                                });
                             }
                             Err(error) => log(&format!("connection: {error}")),
                         }

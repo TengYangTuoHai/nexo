@@ -11,7 +11,7 @@
 
 use crate::instance::now_ms;
 use crate::lan::{Lan, PairError};
-use crate::relay::{RELAY_OWNER, Relay};
+use crate::relay::{Relay, is_relay_owner};
 use crate::tickets::Tickets;
 use crate::ws;
 use serde_json::{Value, json};
@@ -145,6 +145,39 @@ fn read_chunk_before(
     }
 }
 
+fn is_header_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn is_single_value_security_header(name: &str) -> bool {
+    matches!(
+        name,
+        "x-nexo-relay"
+            | "authorization"
+            | "content-length"
+            | "host"
+            | "upgrade"
+            | "sec-websocket-key"
+    )
+}
+
 fn parse_head(buffer: &[u8]) -> std::io::Result<Head> {
     let text = String::from_utf8_lossy(buffer).into_owned();
     let mut lines = text.lines();
@@ -166,9 +199,17 @@ fn parse_head(buffer: &[u8]) -> std::io::Result<Head> {
         if line.is_empty() {
             break;
         }
-        if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(invalid("malformed header line"));
+        };
+        if name.is_empty() || !name.bytes().all(is_header_tchar) {
+            return Err(invalid("malformed header name"));
         }
+        let key = name.to_ascii_lowercase();
+        if is_single_value_security_header(&key) && headers.contains_key(&key) {
+            return Err(invalid("duplicate security-sensitive header"));
+        }
+        headers.insert(key, value.trim().to_owned());
     }
     Ok(Head {
         method: request_line[0].to_ascii_uppercase(),
@@ -265,10 +306,16 @@ pub fn handle_loopback(
 ) -> std::io::Result<Outcome> {
     let lan = admin.lan;
     let relay = admin.relay;
+    let is_relay = head.headers.contains_key("x-nexo-relay");
     // The upgrade is checked first: it authenticates with a ticket, and a client
     // that has one should not be asked for a header it cannot send.
     if head.path == SOCKET_PATH {
-        return upgrade(stream, head, tickets, false);
+        let scope = if is_relay {
+            UpgradeScope::Relay
+        } else {
+            UpgradeScope::Loopback
+        };
+        return upgrade(stream, head, tickets, scope);
     }
 
     if !authorized(head, token) {
@@ -282,15 +329,24 @@ pub fn handle_loopback(
 
     // Requests that came through the outbound relay carry the marker this
     // process adds while proxying; they are a paired phone, not the local
-    // window, so they never reach the LAN/relay admin routes below.
-    if head.headers.get("x-nexo-relay").is_some_and(|value| value == "1") {
+    // window, so they never reach the LAN/relay admin routes below. Any
+    // presence of `x-nexo-relay` (regardless of value) keeps the request
+    // inside this restricted boundary.
+    if is_relay {
         return match (head.method.as_str(), head.path.as_str()) {
             ("GET", READINESS_PATH) => {
                 respond_json(&mut stream, "200 OK", readiness)?;
                 Ok(Outcome::Answered)
             }
             ("POST", TICKET_PATH) => {
-                let ticket = tickets.issue_for(RELAY_OWNER);
+                let Some(ticket) = relay.and_then(|relay| relay.issue_ticket()) else {
+                    respond_json(
+                        &mut stream,
+                        "403 Forbidden",
+                        &json!({ "ok": false, "code": "RELAY_DISABLED" }),
+                    )?;
+                    return Ok(Outcome::Answered);
+                };
                 respond_json(
                     &mut stream,
                     "200 OK",
@@ -429,7 +485,7 @@ pub fn handle_lan(
     tickets: &Tickets,
 ) -> std::io::Result<Outcome> {
     if head.path == SOCKET_PATH {
-        return upgrade(stream, head, tickets, true);
+        return upgrade(stream, head, tickets, UpgradeScope::Lan);
     }
 
     if head.method == "POST"
@@ -548,11 +604,18 @@ fn bearer_token(head: &Head) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then_some(provided)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpgradeScope {
+    Loopback,
+    Lan,
+    Relay,
+}
+
 fn upgrade(
     mut stream: TcpStream,
     head: &Head,
     tickets: &Tickets,
-    require_lan_owner: bool,
+    scope: UpgradeScope,
 ) -> std::io::Result<Outcome> {
     let wants_upgrade = head
         .headers
@@ -579,9 +642,14 @@ fn upgrade(
         )?;
         return Ok(Outcome::Answered);
     };
-    // A loopback ticket carries no LAN client owner and must never open a
-    // session through the LAN listener.
-    if require_lan_owner && owner.is_none() {
+    let scope_allowed = match scope {
+        UpgradeScope::Loopback => true,
+        // A loopback or relay ticket must never open a session on the LAN listener.
+        UpgradeScope::Lan => owner.as_deref().is_some_and(|id| !is_relay_owner(id)),
+        // A relayed tunnel may only redeem tickets minted for the relay boundary.
+        UpgradeScope::Relay => owner.as_deref().is_some_and(is_relay_owner),
+    };
+    if !scope_allowed {
         respond_json(
             &mut stream,
             "401 Unauthorized",
@@ -674,7 +742,7 @@ mod tests {
         )
         .expect("head");
 
-        let outcome = upgrade(server, &head, &tickets, true).expect("upgrade");
+        let outcome = upgrade(server, &head, &tickets, UpgradeScope::Lan).expect("upgrade");
         assert!(matches!(outcome, Outcome::Answered));
         let mut response = String::new();
         client.read_to_string(&mut response).expect("read response");
@@ -682,6 +750,51 @@ mod tests {
             response.starts_with("HTTP/1.1 401 Unauthorized"),
             "{response}"
         );
+    }
+
+    #[test]
+    fn parse_head_rejects_whitespace_in_header_names_and_duplicate_security_headers() {
+        let whitespace = parse_head(
+            b"GET /api/relay/status HTTP/1.1\r\nHost: 127.0.0.1\r\n x-nexo-relay: 0\r\n\r\n",
+        );
+        assert!(whitespace.is_err(), "whitespace header name must be rejected");
+
+        let duplicate = parse_head(
+            b"GET /api/relay/status HTTP/1.1\r\nHost: 127.0.0.1\r\nx-nexo-relay: 1\r\nx-nexo-relay: 0\r\n\r\n",
+        );
+        assert!(duplicate.is_err(), "duplicate x-nexo-relay must be rejected");
+    }
+
+    #[test]
+    fn relay_upgrade_rejects_loopback_and_lan_tickets() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let tickets = Tickets::new(Duration::from_secs(30));
+
+        for ticket in [tickets.issue(), tickets.issue_for("lan-client-1")] {
+            let mut client = TcpStream::connect(addr).expect("connect");
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("timeout");
+            let (server, _) = listener.accept().expect("accept");
+            let head = parse_head(
+                format!(
+                    "GET /ws?ticket={ticket} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nx-nexo-relay: 1\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .expect("head");
+            let outcome = upgrade(server, &head, &tickets, UpgradeScope::Relay).expect("upgrade");
+            assert!(matches!(outcome, Outcome::Answered));
+            let mut response = String::new();
+            client.read_to_string(&mut response).expect("read response");
+            assert!(
+                response.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{response}"
+            );
+        }
     }
 
     #[test]

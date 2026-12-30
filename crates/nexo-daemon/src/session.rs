@@ -170,12 +170,12 @@ impl Context {
 
     /// Closes every live LAN connection. Loopback and relay connections are not affected.
     pub fn close_lan_sessions(&self) -> usize {
-        self.close_sessions_where(|owner| owner != crate::relay::RELAY_OWNER)
+        self.close_sessions_where(|owner| !crate::relay::is_relay_owner(owner))
     }
 
     /// Closes every live connection opened through the outbound relay tunnel.
     pub fn close_relay_sessions(&self) -> usize {
-        self.close_sessions_where(|owner| owner == crate::relay::RELAY_OWNER)
+        self.close_sessions_where(crate::relay::is_relay_owner)
     }
 
     /// Closes every live WebSocket session (both loopback and LAN) during daemon shutdown.

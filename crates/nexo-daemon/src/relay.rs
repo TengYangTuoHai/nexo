@@ -40,22 +40,59 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
-/// The session owner recorded on WebSocket tickets issued through the relay.
+/// The session owner prefix recorded on WebSocket tickets issued through the relay.
 pub const RELAY_OWNER: &str = "relay";
 pub const RELAY_CONFIG_FILE: &str = "relay.json";
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_RELAY_BODY: usize = 32 * 1024 * 1024;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_RELAY_BODY: usize = 64 * 1024;
+const MAX_CONCURRENT_HREQ: usize = 32;
+const MAX_CONCURRENT_TUNNELS: usize = 32;
 const CHUNK_SIZE: usize = 32 * 1024;
 const MAX_HEAD_BYTES: usize = 64 * 1024;
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
 const HEARTBEAT: Duration = Duration::from_secs(15);
+const PONG_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Returns whether a ticket/session owner belongs to the outbound relay boundary.
+#[must_use]
+pub fn is_relay_owner(owner: &str) -> bool {
+    owner == RELAY_OWNER || owner.starts_with("relay:")
+}
+
+fn relay_owner_for(generation: u64) -> String {
+    format!("{RELAY_OWNER}:{generation}")
+}
+
+fn is_http_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +142,7 @@ struct RelayInner {
     config: RelayConfig,
     worker: Option<Worker>,
     shutting_down: bool,
+    generation: u64,
 }
 
 /// The daemon's outbound relay link and its persisted configuration.
@@ -148,12 +186,33 @@ impl Relay {
                 config: initial_config.clone(),
                 worker: None,
                 shutting_down: false,
+                generation: 1,
             }),
         });
         if should_start {
             relay.start_worker(&initial_config);
         }
         relay
+    }
+
+    /// Mints a WebSocket ticket scoped to the current relay generation while
+    /// holding the relay lock, so disabling or rotating the relay cannot race
+    /// with ticket issuance.
+    pub fn issue_ticket(&self) -> Option<String> {
+        let inner = self.inner.lock().expect("relay lock");
+        if inner.shutting_down || !inner.config.enabled {
+            return None;
+        }
+        Some(self.tickets.issue_for(&relay_owner_for(inner.generation)))
+    }
+
+    /// Verifies that a relay session owner still matches the active relay
+    /// generation after the session is registered with `Context`.
+    pub fn is_session_owner_active(&self, owner: &str) -> bool {
+        let inner = self.inner.lock().expect("relay lock");
+        !inner.shutting_down
+            && inner.config.enabled
+            && owner == relay_owner_for(inner.generation)
     }
 
     /// Safe status for the loopback control API. Never exposes the registration key.
@@ -241,12 +300,19 @@ impl Relay {
         let old_worker = {
             let mut inner = self.inner.lock().expect("relay lock");
             inner.config = config.clone();
+            if invalidates_sessions {
+                inner.generation = inner.generation.saturating_add(1);
+            }
             if changed {
                 inner.worker.take()
             } else {
                 None
             }
         };
+        if invalidates_sessions {
+            self.tickets.revoke_relay();
+            self.context.close_relay_sessions();
+        }
         if let Some(worker) = old_worker {
             worker.stop();
         }
@@ -269,8 +335,11 @@ impl Relay {
         let worker = {
             let mut inner = self.inner.lock().expect("relay lock");
             inner.shutting_down = true;
+            inner.generation = inner.generation.saturating_add(1);
             inner.worker.take()
         };
+        self.tickets.revoke_relay();
+        self.context.close_relay_sessions();
         if let Some(worker) = worker {
             worker.stop();
         }
@@ -355,10 +424,14 @@ async fn run_worker(
             s.phase = "connecting";
             s.connected_at_ms = None;
         });
+        let registered = Arc::new(AtomicBool::new(false));
         let outcome = tokio::select! {
             _ = &mut stop => return,
-            outcome = connect_and_serve(&config, endpoint, &token, &name, &status) => outcome,
+            outcome = connect_and_serve(&config, endpoint, &token, &name, &status, &registered) => outcome,
         };
+        if registered.load(Ordering::SeqCst) {
+            delay = RECONNECT_MIN;
+        }
         match outcome {
             Ok(()) => return,
             Err(Failure::Replaced(message)) => {
@@ -401,6 +474,8 @@ struct Shared {
     requests: Mutex<HashMap<String, Arc<AtomicBool>>>,
     bodies: Mutex<HashMap<String, mpsc::UnboundedSender<BodyEvent>>>,
     tunnels: Mutex<HashMap<String, mpsc::UnboundedSender<TunnelEvent>>>,
+    hreq_permits: Arc<Semaphore>,
+    tunnel_permits: Arc<Semaphore>,
 }
 
 enum BodyEvent {
@@ -421,6 +496,7 @@ async fn connect_and_serve(
     token: &str,
     name: &str,
     status: &Arc<Mutex<WorkerStatus>>,
+    registered: &AtomicBool,
 ) -> Result<(), Failure> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let parsed = parse_relay_url(&config.server_url).map_err(Failure::Fatal)?;
@@ -444,17 +520,31 @@ async fn connect_and_serve(
             tokio::select! {
                 msg = out_rx.recv() => match msg {
                     Some(message) => {
-                        if let Err(error) = sink.send(message).await {
-                            let _ = fail_tx.send(error.to_string());
-                            return;
+                        match tokio::time::timeout(WRITE_TIMEOUT, sink.send(message)).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                let _ = fail_tx.send(error.to_string());
+                                return;
+                            }
+                            Err(_) => {
+                                let _ = fail_tx.send("relay write timed out".to_owned());
+                                return;
+                            }
                         }
                     }
                     None => return,
                 },
                 _ = ping.tick() => {
-                    if let Err(error) = sink.send(Message::Ping(Vec::new().into())).await {
-                        let _ = fail_tx.send(error.to_string());
-                        return;
+                    match tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(Vec::new().into()))).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            let _ = fail_tx.send(error.to_string());
+                            return;
+                        }
+                        Err(_) => {
+                            let _ = fail_tx.send("relay heartbeat write timed out".to_owned());
+                            return;
+                        }
                     }
                 }
             }
@@ -526,6 +616,7 @@ async fn connect_and_serve(
         }
     };
 
+    registered.store(true, Ordering::SeqCst);
     set_status(status, |s| {
         s.phase = "connected";
         s.last_error = None;
@@ -540,8 +631,13 @@ async fn connect_and_serve(
         requests: Mutex::new(HashMap::new()),
         bodies: Mutex::new(HashMap::new()),
         tunnels: Mutex::new(HashMap::new()),
+        hreq_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_HREQ)),
+        tunnel_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS)),
     });
     let mut relay_error: Option<String> = None;
+    let mut last_rx = tokio::time::Instant::now();
+    let mut liveness = tokio::time::interval(HEARTBEAT);
+    liveness.tick().await;
 
     loop {
         tokio::select! {
@@ -550,22 +646,34 @@ async fn connect_and_serve(
                     failed.unwrap_or_else(|_| "relay writer stopped".to_owned()),
                 ));
             }
+            _ = liveness.tick() => {
+                if last_rx.elapsed() >= PONG_TIMEOUT {
+                    return Err(Failure::Lost("relay heartbeat timed out".to_owned()));
+                }
+            }
             next = stream.next() => {
                 let Some(next) = next else {
                     return Err(Failure::Lost("relay connection closed".to_owned()));
                 };
                 match next {
                     Ok(Message::Text(text)) => {
+                        last_rx = tokio::time::Instant::now();
                         match handle_text(&shared, &mut tasks, &text, &mut relay_error) {
                             Ok(()) => {}
                             Err(failure) => return Err(failure),
                         }
                     }
-                    Ok(Message::Binary(bytes)) => handle_binary(&shared, &bytes),
+                    Ok(Message::Binary(bytes)) => {
+                        last_rx = tokio::time::Instant::now();
+                        handle_binary(&shared, &bytes);
+                    }
                     Ok(Message::Ping(payload)) => {
+                        last_rx = tokio::time::Instant::now();
                         let _ = out_tx.send(Message::Pong(payload));
                     }
-                    Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
+                    Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {
+                        last_rx = tokio::time::Instant::now();
+                    }
                     Ok(Message::Close(frame)) => {
                         return Err(close_failure(frame, relay_error));
                     }
@@ -643,6 +751,10 @@ fn handle_text(
             let Some(id) = frame.get("id").and_then(Value::as_str).map(str::to_owned) else {
                 return Ok(());
             };
+            let Ok(permit) = Arc::clone(&shared.hreq_permits).try_acquire_owned() else {
+                send_herr(shared, &id, "too many concurrent relay requests");
+                return Ok(());
+            };
             let method = frame
                 .get("method")
                 .and_then(Value::as_str)
@@ -660,12 +772,15 @@ fn handle_text(
                 .unwrap_or_default();
             let streamed = frame.get("stream").and_then(Value::as_bool) == Some(true);
             let cancel = Arc::new(AtomicBool::new(false));
-            shared
-                .requests
-                .lock()
-                .expect("relay requests")
-                .insert(id.clone(), Arc::clone(&cancel));
-            let shared = Arc::clone(shared);
+            {
+                let mut requests = shared.requests.lock().expect("relay requests");
+                if requests.contains_key(&id) {
+                    send_herr(shared, &id, "duplicate relay request id");
+                    return Ok(());
+                }
+                requests.insert(id.clone(), Arc::clone(&cancel));
+            }
+            let shared_ref = Arc::clone(shared);
             if streamed {
                 let (body_tx, body_rx) = mpsc::unbounded_channel::<BodyEvent>();
                 shared
@@ -674,12 +789,28 @@ fn handle_text(
                     .expect("relay bodies")
                     .insert(id.clone(), body_tx);
                 tasks.spawn(async move {
-                    handle_http(shared, id, method, path, headers, BodySource::Stream(body_rx)).await;
+                    handle_http(
+                        shared_ref,
+                        id,
+                        method,
+                        path,
+                        headers,
+                        BodySource::Stream(body_rx),
+                        cancel,
+                        permit,
+                    )
+                    .await;
                 });
             } else {
-                let body = frame
-                    .get("b")
-                    .and_then(Value::as_str)
+                let encoded = frame.get("b").and_then(Value::as_str);
+                if let Some(encoded) = encoded
+                    && encoded.len() > (MAX_RELAY_BODY / 3 + 2) * 4
+                {
+                    shared.requests.lock().expect("relay requests").remove(&id);
+                    send_herr(shared, &id, "request body too large");
+                    return Ok(());
+                }
+                let body = encoded
                     .map(|encoded| {
                         base64::engine::general_purpose::STANDARD
                             .decode(encoded)
@@ -687,7 +818,17 @@ fn handle_text(
                     })
                     .unwrap_or_default();
                 tasks.spawn(async move {
-                    handle_http(shared, id, method, path, headers, BodySource::Whole(body)).await;
+                    handle_http(
+                        shared_ref,
+                        id,
+                        method,
+                        path,
+                        headers,
+                        BodySource::Whole(body),
+                        cancel,
+                        permit,
+                    )
+                    .await;
                 });
             }
             Ok(())
@@ -721,14 +862,33 @@ fn handle_text(
             let Some(id) = frame.get("id").and_then(Value::as_str).map(str::to_owned) else {
                 return Ok(());
             };
+            let Ok(permit) = Arc::clone(&shared.tunnel_permits).try_acquire_owned() else {
+                send_json(
+                    shared,
+                    &json!({ "t": "werr", "id": id, "message": "too many concurrent tunnels" }),
+                );
+                return Ok(());
+            };
             let path = frame
                 .get("path")
                 .and_then(Value::as_str)
                 .unwrap_or("/")
                 .to_owned();
-            let shared = Arc::clone(shared);
+            let (in_tx, in_rx) = mpsc::unbounded_channel::<TunnelEvent>();
+            {
+                let mut tunnels = shared.tunnels.lock().expect("relay tunnels");
+                if tunnels.contains_key(&id) {
+                    send_json(
+                        shared,
+                        &json!({ "t": "werr", "id": id, "message": "duplicate tunnel id" }),
+                    );
+                    return Ok(());
+                }
+                tunnels.insert(id.clone(), in_tx.clone());
+            }
+            let shared_ref = Arc::clone(shared);
             tasks.spawn(async move {
-                handle_tunnel(shared, id, path).await;
+                handle_tunnel(shared_ref, id, path, in_tx, in_rx, permit).await;
             });
             Ok(())
         }
@@ -815,6 +975,27 @@ enum BodySource {
     Stream(mpsc::UnboundedReceiver<BodyEvent>),
 }
 
+struct RequestCleanup {
+    shared: Arc<Shared>,
+    id: String,
+}
+
+impl Drop for RequestCleanup {
+    fn drop(&mut self) {
+        self.shared
+            .requests
+            .lock()
+            .expect("relay requests")
+            .remove(&self.id);
+        self.shared
+            .bodies
+            .lock()
+            .expect("relay bodies")
+            .remove(&self.id);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_http(
     shared: Arc<Shared>,
     id: String,
@@ -822,18 +1003,29 @@ async fn handle_http(
     path: String,
     headers: Map<String, Value>,
     source: BodySource,
+    cancel: Arc<AtomicBool>,
+    _permit: OwnedSemaphorePermit,
 ) {
+    let _cleanup = RequestCleanup {
+        shared: Arc::clone(&shared),
+        id: id.clone(),
+    };
     let body = match source {
-        BodySource::Whole(body) => body,
+        BodySource::Whole(body) => {
+            if body.len() > MAX_RELAY_BODY {
+                send_herr(&shared, &id, "request body too large");
+                return;
+            }
+            body
+        }
         BodySource::Stream(mut rx) => {
             let mut buffer = Vec::new();
+            let deadline = tokio::time::Instant::now() + HTTP_TIMEOUT;
             loop {
-                match rx.recv().await {
-                    Some(BodyEvent::Chunk(chunk)) => {
-                        if buffer.len() + chunk.len() > MAX_RELAY_BODY {
-                            if shared.requests.lock().expect("relay requests").remove(&id).is_some() {
-                                send_json(&shared, &json!({ "t": "herr", "id": id, "message": "request body too large" }));
-                            }
+                match tokio::time::timeout_at(deadline, rx.recv()).await {
+                    Ok(Some(BodyEvent::Chunk(chunk))) => {
+                        if buffer.len().saturating_add(chunk.len()) > MAX_RELAY_BODY {
+                            send_herr(&shared, &id, "request body too large");
                             return;
                         }
                         let n = chunk.len();
@@ -844,20 +1036,20 @@ async fn handle_http(
                             ));
                         }
                     }
-                    Some(BodyEvent::End) => break,
-                    Some(BodyEvent::Cancel) | None => return,
+                    Ok(Some(BodyEvent::End)) => break,
+                    Ok(Some(BodyEvent::Cancel)) | Ok(None) => return,
+                    Err(_) => {
+                        send_herr(&shared, &id, "request body timed out");
+                        return;
+                    }
                 }
             }
             buffer
         }
     };
-    let cancel = shared
-        .requests
-        .lock()
-        .expect("relay requests")
-        .get(&id)
-        .cloned()
-        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    if cancel.load(Ordering::SeqCst) {
+        return;
+    }
     let shared_for_io = Arc::clone(&shared);
     let id_for_io = id.clone();
     let _ = tokio::task::spawn_blocking(move || {
@@ -872,8 +1064,6 @@ async fn handle_http(
         );
     })
     .await;
-    shared.requests.lock().expect("relay requests").remove(&id);
-    shared.bodies.lock().expect("relay bodies").remove(&id);
 }
 
 fn forward_http(
@@ -885,51 +1075,65 @@ fn forward_http(
     headers: &Map<String, Value>,
     body: &[u8],
 ) {
+    if method.is_empty() || !method.bytes().all(is_http_tchar) {
+        send_herr(shared, id, "invalid request method");
+        return;
+    }
     if !path.starts_with('/')
         || path
-            .chars()
-            .any(|c| c.is_control() || c == ' ' || c == '\r' || c == '\n')
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f)
     {
-        send_json(shared, &json!({ "t": "herr", "id": id, "message": "invalid request path" }));
+        send_herr(shared, id, "invalid request path");
         return;
     }
     let mut stream = match TcpStream::connect_timeout(&shared.endpoint, CONNECT_TIMEOUT) {
         Ok(stream) => stream,
         Err(error) => {
-            send_json(shared, &json!({ "t": "herr", "id": id, "message": format!("local daemon unreachable: {error}") }));
+            send_herr(shared, id, &format!("local daemon unreachable: {error}"));
             return;
         }
     };
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
     let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
-    let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nhost: {}\r\nauthorization: Bearer {}\r\nx-nexo-relay: 1\r\nconnection: close\r\n",
-        shared.endpoint, shared.token
-    );
-    for (key, value) in headers {
+    let mut request = format!("{method} {path} HTTP/1.1\r\n");
+    // Forward strictly validated, non-security headers before emitting the
+    // daemon-owned headers, so a relay peer can never smuggle or override
+    // `x-nexo-relay`, `authorization`, `host`, or `content-length`.
+    for (raw_key, value) in headers {
         let Some(value) = value.as_str() else {
             continue;
         };
-        let key = key.to_ascii_lowercase();
+        if raw_key.is_empty() || !raw_key.bytes().all(is_http_tchar) {
+            continue;
+        }
+        let key = raw_key.to_ascii_lowercase();
         if matches!(
             key.as_str(),
             "host"
                 | "connection"
                 | "authorization"
+                | "proxy-authorization"
                 | "content-length"
                 | "transfer-encoding"
                 | "upgrade"
                 | "keep-alive"
+                | "te"
+                | "trailer"
                 | "x-nexo-relay"
         ) {
             continue;
         }
-        if value.chars().any(|c| c == '\r' || c == '\n') {
+        if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
             continue;
         }
         request.push_str(&format!("{key}: {value}\r\n"));
     }
+    request.push_str(&format!(
+        "host: {}\r\nauthorization: Bearer {}\r\nx-nexo-relay: 1\r\nconnection: close\r\n",
+        shared.endpoint, shared.token
+    ));
     if !body.is_empty() || method != "GET" {
         request.push_str(&format!("content-length: {}\r\n", body.len()));
     }
@@ -1056,36 +1260,107 @@ fn send_binary(shared: &Shared, kind: u8, id: &str, payload: &[u8]) {
     let _ = shared.out_tx.send(Message::binary(frame));
 }
 
-async fn handle_tunnel(shared: Arc<Shared>, id: String, path: String) {
+struct TunnelCleanup {
+    shared: Arc<Shared>,
+    id: String,
+    sender: mpsc::UnboundedSender<TunnelEvent>,
+}
+
+impl Drop for TunnelCleanup {
+    fn drop(&mut self) {
+        let mut tunnels = self.shared.tunnels.lock().expect("relay tunnels");
+        if tunnels
+            .get(&self.id)
+            .is_some_and(|existing| existing.same_channel(&self.sender))
+        {
+            tunnels.remove(&self.id);
+        }
+    }
+}
+
+async fn handle_tunnel(
+    shared: Arc<Shared>,
+    id: String,
+    path: String,
+    in_tx: mpsc::UnboundedSender<TunnelEvent>,
+    mut in_rx: mpsc::UnboundedReceiver<TunnelEvent>,
+    _permit: OwnedSemaphorePermit,
+) {
+    let _cleanup = TunnelCleanup {
+        shared: Arc::clone(&shared),
+        id: id.clone(),
+        sender: in_tx,
+    };
     if !path.starts_with('/')
         || path
-            .chars()
-            .any(|c| c.is_control() || c == ' ' || c == '\r' || c == '\n')
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f)
     {
         send_json(&shared, &json!({ "t": "werr", "id": id, "message": "invalid WebSocket path" }));
         return;
     }
     let url = format!("ws://{}{path}", shared.endpoint);
-    let local = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url)).await;
-    let (local_ws, _response) = match local {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(error)) => {
+    let mut request = match url.into_client_request() {
+        Ok(req) => req,
+        Err(error) => {
             send_json(&shared, &json!({ "t": "werr", "id": id, "message": error.to_string() }));
             return;
         }
-        Err(_) => {
-            send_json(&shared, &json!({ "t": "werr", "id": id, "message": "local WebSocket timed out" }));
-            return;
+    };
+    request
+        .headers_mut()
+        .insert("x-nexo-relay", HeaderValue::from_static("1"));
+
+    let mut queued: Vec<TunnelEvent> = Vec::new();
+    let connect_fut = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request));
+    tokio::pin!(connect_fut);
+    let local_ws = loop {
+        tokio::select! {
+            res = &mut connect_fut => {
+                match res {
+                    Ok(Ok((ws, _response))) => break ws,
+                    Ok(Err(error)) => {
+                        send_json(&shared, &json!({ "t": "werr", "id": id, "message": error.to_string() }));
+                        return;
+                    }
+                    Err(_) => {
+                        send_json(&shared, &json!({ "t": "werr", "id": id, "message": "local WebSocket timed out" }));
+                        return;
+                    }
+                }
+            }
+            event = in_rx.recv() => {
+                match event {
+                    Some(TunnelEvent::Close) | None => return,
+                    Some(other) => queued.push(other),
+                }
+            }
         }
     };
+
     let (mut sink, mut stream) = local_ws.split();
-    let (in_tx, mut in_rx) = mpsc::unbounded_channel::<TunnelEvent>();
-    shared
-        .tunnels
-        .lock()
-        .expect("relay tunnels")
-        .insert(id.clone(), in_tx);
     send_json(&shared, &json!({ "t": "wopened", "id": id }));
+
+    for event in queued {
+        match event {
+            TunnelEvent::Text(text) => {
+                if sink.send(Message::text(text)).await.is_err() {
+                    send_json(&shared, &json!({ "t": "wclose", "id": id, "code": 1011 }));
+                    return;
+                }
+            }
+            TunnelEvent::Binary(bytes) => {
+                if sink.send(Message::binary(bytes)).await.is_err() {
+                    send_json(&shared, &json!({ "t": "wclose", "id": id, "code": 1011 }));
+                    return;
+                }
+            }
+            TunnelEvent::Close => {
+                let _ = sink.send(Message::Close(None)).await;
+                return;
+            }
+        }
+    }
 
     loop {
         tokio::select! {
@@ -1142,7 +1417,6 @@ async fn handle_tunnel(shared: Arc<Shared>, id: String, path: String) {
             }
         }
     }
-    shared.tunnels.lock().expect("relay tunnels").remove(&id);
 }
 
 fn send_wmsg(shared: &Shared, id: &str, text: Option<&str>, binary: Option<&[u8]>) {
