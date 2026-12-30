@@ -143,7 +143,13 @@ pub(crate) fn read_bounded_line<R: BufRead>(
     let mut line = Vec::new();
     let mut oversize: Option<usize> = None;
     loop {
-        let available = reader.fill_buf()?;
+        let available = loop {
+            match reader.fill_buf() {
+                Ok(buf) => break buf,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        };
         if available.is_empty() {
             return Ok(match oversize {
                 Some(len) => BoundedLine::Oversize(len),
@@ -191,10 +197,13 @@ pub(crate) fn read_bounded_line<R: BufRead>(
 /// Keeps the last `limit` bytes written to `stderr` for diagnostics.
 pub(crate) fn drain_stderr(mut stderr: impl Read, tail: Arc<Mutex<Vec<u8>>>, limit: usize) {
     let mut buffer = [0_u8; 8 * 1024];
-    while let Ok(read) = stderr.read(&mut buffer) {
-        if read == 0 {
-            break;
-        }
+    loop {
+        let read = match stderr.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
         let mut tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         tail.extend_from_slice(&buffer[..read]);
         let excess = tail.len().saturating_sub(limit);
@@ -336,6 +345,42 @@ mod tests {
             read_bounded_line(&mut eof_only, 8).expect("eof"),
             BoundedLine::Eof
         );
+    }
+
+    #[test]
+    fn bounded_line_and_drain_stderr_retry_eintr() {
+        struct FlakyReader {
+            interrupted: bool,
+            inner: Cursor<Vec<u8>>,
+        }
+        impl Read for FlakyReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"));
+                }
+                self.inner.read(buf)
+            }
+        }
+        let mut reader = std::io::BufReader::new(FlakyReader {
+            interrupted: false,
+            inner: Cursor::new(b"hello\n".to_vec()),
+        });
+        assert_eq!(
+            read_bounded_line(&mut reader, 1024).expect("retried line"),
+            BoundedLine::Line(b"hello".to_vec())
+        );
+
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        drain_stderr(
+            FlakyReader {
+                interrupted: false,
+                inner: Cursor::new(b"stderr-ok".to_vec()),
+            },
+            Arc::clone(&tail),
+            64,
+        );
+        assert_eq!(*tail.lock().expect("tail"), b"stderr-ok");
     }
 
     #[test]

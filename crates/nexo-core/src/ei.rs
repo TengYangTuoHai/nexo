@@ -27,9 +27,18 @@ pub struct EiConfig {
     pub no_session: bool,
 }
 
+#[derive(Default)]
+struct JobLog {
+    text: String,
+    /// The stream byte offset reported by `ei` (`nextOffset`) after the most
+    /// recently appended chunk, tracked independently from `text.len()` so
+    /// truncation or discard markers never corrupt offset comparison.
+    next_offset: usize,
+}
+
 struct State {
     commands: Mutex<Vec<SlashCommand>>,
-    logs: Mutex<HashMap<String, String>>,
+    logs: Mutex<HashMap<String, JobLog>>,
 }
 
 pub struct EiSession {
@@ -44,23 +53,49 @@ struct SettingsFile {
 
 impl SettingsFile {
     fn new(path: PathBuf) -> Result<Self, BridgeError> {
-        if !path.exists() {
-            std::fs::write(&path, "{}\n").map_err(|error| {
-                BridgeError::Spawn(format!(
-                    "cannot create ei's temporary settings file: {error}"
-                ))
-            })?;
-        }
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(
-                |error| {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                file.write_all(b"{}\n").map_err(|error| {
                     BridgeError::Spawn(format!(
-                        "cannot protect ei's temporary settings file: {error}"
+                        "cannot write ei's temporary settings file: {error}"
                     ))
-                },
-            )?;
+                })?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(&path).map_err(|err| {
+                    BridgeError::Spawn(format!(
+                        "cannot inspect ei's temporary settings file: {err}"
+                    ))
+                })?;
+                if meta.file_type().is_symlink() {
+                    return Err(BridgeError::Spawn(
+                        "refusing to use symlink for ei's temporary settings file".to_owned(),
+                    ));
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                        .map_err(|err| {
+                            BridgeError::Spawn(format!(
+                                "cannot protect ei's temporary settings file: {err}"
+                            ))
+                        })?;
+                }
+            }
+            Err(error) => {
+                return Err(BridgeError::Spawn(format!(
+                    "cannot create ei's temporary settings file: {error}"
+                )));
+            }
         }
         Ok(Self { path })
     }
@@ -99,11 +134,22 @@ impl EiSession {
             )
             .ok()?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
-            return self.state.logs.lock().expect("job logs").get(id).cloned();
+            return self
+                .state
+                .logs
+                .lock()
+                .expect("job logs")
+                .get(id)
+                .map(|log| log.text.clone());
         }
         let data = answer.get("data")?;
         remember_job_output(&self.state, data);
-        self.state.logs.lock().expect("job logs").get(id).cloned()
+        self.state
+            .logs
+            .lock()
+            .expect("job logs")
+            .get(id)
+            .map(|log| log.text.clone())
     }
 }
 
@@ -224,7 +270,7 @@ impl Transport for EiSession {
 
 fn remember_job_output(state: &State, data: &Value) {
     let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
-    let offset = data
+    let next_offset = data
         .get("nextOffset")
         .and_then(Value::as_u64)
         .unwrap_or_default() as usize;
@@ -233,18 +279,21 @@ fn remember_job_output(state: &State, data: &Value) {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let dropped = data.get("droppedStart").and_then(Value::as_bool) == Some(true);
+    let chunk_start = next_offset.saturating_sub(output.len());
     let mut logs = state.logs.lock().expect("job logs");
     let log = logs.entry(id.to_owned()).or_default();
-    if dropped || log.len() > offset {
-        log.clear();
+    if dropped || log.next_offset > next_offset {
+        log.text.clear();
+        log.next_offset = chunk_start;
     }
-    if log.len() < offset {
-        log.push_str("\n[earlier output was discarded]\n");
+    if log.next_offset < chunk_start {
+        log.text.push_str("\n[earlier output was discarded]\n");
     }
-    log.push_str(output);
-    let keep = log.len().saturating_sub(16_000);
-    let keep = log.floor_char_boundary(keep);
-    log.drain(..keep);
+    log.text.push_str(output);
+    log.next_offset = next_offset;
+    let keep = log.text.len().saturating_sub(16_000);
+    let keep = log.text.floor_char_boundary(keep);
+    log.text.drain(..keep);
 }
 
 fn remember_commands(state: &State, data: Option<&Value>) {
@@ -492,5 +541,31 @@ mod tests {
             },
         });
         assert_eq!(translate(exclusive).unwrap()["inputTokens"], json!(5_000));
+    }
+
+    #[test]
+    fn remember_job_output_appends_sequential_chunks_without_false_discard_or_wipe() {
+        let state = State {
+            commands: Mutex::new(Vec::new()),
+            logs: Mutex::new(HashMap::new()),
+        };
+        remember_job_output(
+            &state,
+            &json!({ "id": "j1", "output": "hello\n", "nextOffset": 6, "droppedStart": false }),
+        );
+        remember_job_output(
+            &state,
+            &json!({ "id": "j1", "output": "world\n", "nextOffset": 12, "droppedStart": false }),
+        );
+        let text = state.logs.lock().expect("logs")["j1"].text.clone();
+        assert_eq!(text, "hello\nworld\n");
+
+        // A genuine gap (nextOffset 30 with 4 bytes => chunk_start 26 > 12) notes discarded output.
+        remember_job_output(
+            &state,
+            &json!({ "id": "j1", "output": "tail", "nextOffset": 30, "droppedStart": false }),
+        );
+        let text = state.logs.lock().expect("logs")["j1"].text.clone();
+        assert_eq!(text, "hello\nworld\n\n[earlier output was discarded]\ntail");
     }
 }

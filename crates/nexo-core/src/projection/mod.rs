@@ -373,7 +373,7 @@ impl Projector {
             "job_update" => apply_job(state, record),
             "job_remove" => apply_job_remove(state, record),
             "extension_ui_request" => apply_ui_request(state, record, at_ms),
-            "extension_ui_response" => apply_ui_response(state, at_ms),
+            "extension_ui_response" => apply_ui_response(state, record, at_ms),
             _ => Vec::new(),
         }
     }

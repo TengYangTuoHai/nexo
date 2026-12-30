@@ -261,9 +261,22 @@ impl DshSession {
         if let Some(previous) = self.jobs_stream.lock().expect("jobs lock").take() {
             self.host.close_stream(&previous);
         }
+        let stale_job_follows: Vec<String> = {
+            let mut follows = self.job_follows.lock().expect("follows lock");
+            std::mem::take(&mut *follows)
+                .into_values()
+                .filter(|id| !id.is_empty())
+                .collect()
+        };
+        for stream_id in stale_job_follows {
+            self.host.close_stream(&stream_id);
+        }
         let sink = Arc::clone(&self.records);
         let state = Arc::clone(&self.state);
-        let host = Arc::clone(&self.host);
+        // Hold a weak reference to `Host` inside the roster callback so a failed
+        // or lingering stream entry can never form an unbreakable `Host -> streams
+        // -> Sink -> Arc<Host>` reference cycle.
+        let host = Arc::downgrade(&self.host);
         let follows = Arc::clone(&self.job_follows);
         let closed = Arc::clone(&self.closed);
         let roster = self.host.open_stream(
@@ -274,6 +287,9 @@ impl DshSession {
                     translate::route(&state, &sink, frame);
                     return;
                 }
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
                 let records = state
                     .lock()
                     .expect("session state")

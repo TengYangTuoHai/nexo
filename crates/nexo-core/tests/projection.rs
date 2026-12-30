@@ -2810,3 +2810,68 @@ fn a_history_read_rebuilds_the_compaction_summary_pi_kept() {
         other => panic!("expected a compaction block, got {other:?}"),
     }
 }
+
+#[test]
+fn stale_ui_response_for_another_dialog_id_does_not_clear_active_dialog() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    fold(&mut projector, &mut clock, json!({ "type": "agent_start" }));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "extension_ui_request",
+            "id": "dialog-active",
+            "method": "confirm",
+            "title": "Approve tool",
+            "message": "Run command?"
+        }),
+    );
+    assert_eq!(
+        projector
+            .thread(T1)
+            .expect("thread")
+            .runtime
+            .dialog
+            .as_ref()
+            .map(|d| d.id.as_str()),
+        Some("dialog-active")
+    );
+
+    // A late cancellation/timeout for an older dialog id must not clear the
+    // currently active permission dialog.
+    let ignored = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "extension_ui_response",
+            "id": "dialog-older",
+            "cancelled": true
+        }),
+    );
+    assert!(ignored.is_empty(), "mismatched dialog id must be ignored");
+    assert_eq!(
+        projector
+            .thread(T1)
+            .expect("thread")
+            .runtime
+            .dialog
+            .as_ref()
+            .map(|d| d.id.as_str()),
+        Some("dialog-active")
+    );
+
+    // A response matching the active id still clears it.
+    let cleared = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "extension_ui_response",
+            "id": "dialog-active",
+            "cancelled": true
+        }),
+    );
+    assert!(!cleared.is_empty());
+    assert!(projector.thread(T1).expect("thread").runtime.dialog.is_none());
+}

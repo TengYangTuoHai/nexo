@@ -481,12 +481,51 @@ struct State {
     live: HashMap<ThreadId, Arc<Runtime>>,
     /// The threads a caller is starting right now.
     starting: HashSet<ThreadId>,
+    /// Threads retired while their start was still in flight; when `start_process`
+    /// returns, `ensure` abandons and closes the runtime instead of publishing an
+    /// orphan process for a deleted or retired thread.
+    cancelled_starting: HashSet<ThreadId>,
     /// Wrappers for the next transports this table starts, queued by tests to
     /// stand in for a real process that does not end when its parent does.
     test_transports: Vec<TransportWrapper>,
     /// Set once `shutdown()` begins so in-flight or late callers cannot spawn
     /// orphan agent processes after teardown starts.
     stopping: bool,
+}
+
+/// Releases a thread's `starting` reservation on unwind so a panic during
+/// `stop_within` or `start_process` cannot permanently wedge the thread slot.
+struct StartingGuard<'a> {
+    manager: &'a RuntimeManager,
+    thread_id: ThreadId,
+    armed: bool,
+}
+
+impl<'a> StartingGuard<'a> {
+    fn new(manager: &'a RuntimeManager, thread_id: ThreadId) -> Self {
+        Self {
+            manager,
+            thread_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartingGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut state) = self.manager.state.lock() {
+            state.starting.remove(&self.thread_id);
+            state.cancelled_starting.remove(&self.thread_id);
+        }
+        self.manager.started.notify_all();
+    }
 }
 
 /// What the table decided for a thread that was asked to be up.
@@ -529,6 +568,7 @@ impl RuntimeManager {
                 next_generation: 1,
                 live: HashMap::new(),
                 starting: HashSet::new(),
+                cancelled_starting: HashSet::new(),
                 test_transports: Vec::new(),
                 stopping: false,
             }),
@@ -586,13 +626,19 @@ impl RuntimeManager {
             let ticket = match claim {
                 Claim::Live(handle) => return Ok(StartOutcome::Reused { handle }),
                 Claim::Replace { handle } => {
+                    let mut guard = StartingGuard::new(self, spec.thread_id.clone());
                     handle.stop_within(STOP_JOIN_WAIT);
-                    self.state
-                        .lock()
-                        .expect("runtime table")
-                        .starting
-                        .remove(&spec.thread_id);
+                    let mut state = self.state.lock().expect("runtime table");
+                    state.starting.remove(&spec.thread_id);
+                    let retired = state.cancelled_starting.remove(&spec.thread_id);
+                    drop(state);
+                    guard.disarm();
                     self.started.notify_all();
+                    if retired {
+                        return Err(RuntimeError::Startup(
+                            "the thread was retired while replacing its runtime".to_owned(),
+                        ));
+                    }
                     continue;
                 }
                 Claim::Start(ticket) => ticket,
@@ -615,8 +661,10 @@ impl RuntimeManager {
                     continue;
                 }
             };
+            let mut guard = StartingGuard::new(self, ticket.spec.thread_id.clone());
             let started = start_process(&ticket);
             let mut state = self.state.lock().expect("runtime table");
+            let cancelled = state.cancelled_starting.remove(&ticket.spec.thread_id);
             let mut late_stop = None;
             let outcome = match started {
                 Ok(runtime) if state.stopping => {
@@ -624,6 +672,13 @@ impl RuntimeManager {
                     late_stop = Some(runtime);
                     Err(RuntimeError::Startup(
                         "the daemon is shutting down".to_owned(),
+                    ))
+                }
+                Ok(runtime) if cancelled => {
+                    state.abandon(&ticket);
+                    late_stop = Some(runtime);
+                    Err(RuntimeError::Startup(
+                        "the thread was retired while starting".to_owned(),
                     ))
                 }
                 Ok(runtime) => Ok(StartOutcome::Started {
@@ -635,6 +690,7 @@ impl RuntimeManager {
                 }
             };
             drop(state);
+            guard.disarm();
             self.started.notify_all();
             if let Some(runtime) = late_stop {
                 runtime.transport.close();
@@ -693,6 +749,9 @@ impl RuntimeManager {
     pub fn retire(&self, thread_id: &str) -> Option<RuntimeHandle> {
         let handle = {
             let mut state = self.state.lock().expect("runtime table");
+            if state.starting.contains(thread_id) {
+                state.cancelled_starting.insert(thread_id.to_owned());
+            }
             state.remove(thread_id)?
         };
         handle.stop_within(STOP_JOIN_WAIT);

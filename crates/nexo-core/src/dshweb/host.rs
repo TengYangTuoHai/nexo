@@ -28,7 +28,7 @@ use crate::process;
 use crate::wsclient::{Frame, WsClient, WsError};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -342,12 +342,15 @@ impl Host {
             .lock()
             .expect("streams lock")
             .insert(id.clone(), sink);
-        self.write(json!({
+        if let Err(error) = self.write(json!({
             "type": "open",
             "streamId": id,
             "endpoint": endpoint,
             "payload": { "args": args },
-        }))?;
+        })) {
+            self.streams.lock().expect("streams lock").remove(&id);
+            return Err(error);
+        }
         Ok(id)
     }
 
@@ -597,24 +600,34 @@ fn read_ready(child: &mut Child, stdout: std::process::ChildStdout) -> Result<Re
     std::thread::Builder::new()
         .name("nexo-dsh-stdout".to_owned())
         .spawn(move || {
-            let mut announced = false;
+            const MAX_READY_LINE_BYTES: usize = 64 * 1024;
             let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-                if !announced && line.trim_start().starts_with("dsh web: ") {
-                    announced = true;
-                    if sender.send(parse_ready(line.trim())).is_err() {
-                        break;
+                match crate::process::read_bounded_line(&mut reader, MAX_READY_LINE_BYTES) {
+                    Ok(crate::process::BoundedLine::Eof) | Err(_) => return,
+                    Ok(crate::process::BoundedLine::Oversize(_)) => continue,
+                    Ok(crate::process::BoundedLine::Line(bytes)) => {
+                        let line = String::from_utf8_lossy(&bytes);
+                        if line.trim_start().starts_with("dsh web: ") {
+                            if sender.send(parse_ready(line.trim())).is_err() {
+                                return;
+                            }
+                            break;
+                        }
                     }
                 }
-                // Anything before the ready line is diagnostics from the profile;
-                // the pipe has to keep draining after it too, or a host that writes
-                // there would block on a full one.
+            }
+            // Keep draining raw bytes for the host's lifetime so non-UTF-8
+            // output from a tool or profile can never break the drain and fill
+            // the OS stdout pipe buffer.
+            let mut drain = [0u8; 8 * 1024];
+            loop {
+                match std::io::Read::read(&mut reader, &mut drain) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
             }
         })
         .map_err(|error| format!("could not read the harness's output: {error}"))?;

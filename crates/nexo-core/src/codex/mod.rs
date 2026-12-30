@@ -460,6 +460,7 @@ impl CodexSession {
         ) {
             Ok(_) => Ok(json!({ "success": true, "aborted": true })),
             Err(error) => {
+                self.state.lock().expect("session state").aborted = false;
                 let mut answer = rpc_failure(error)?;
                 answer["aborted"] = json!(false);
                 Ok(answer)
@@ -691,6 +692,12 @@ impl Transport for CodexSession {
     }
 
     fn join(&self) {}
+}
+
+impl Drop for CodexSession {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 /// What Codex offers a thread that does not exist yet.

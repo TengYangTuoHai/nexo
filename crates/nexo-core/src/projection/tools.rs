@@ -711,9 +711,23 @@ pub(super) fn end_dialog_wait(state: &mut ThreadState, at_ms: i64) -> Vec<EventB
 }
 
 /// Pi's own answer arrived — from this daemon, or from Pi resolving the dialog on
-/// its side when its `timeout` passed.
-pub(super) fn apply_ui_response(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
-    if state.runtime.dialog.is_none() {
+/// its side when its `timeout` passed. When the response names a dialog id, it
+/// only clears the active dialog if the ids match, so a stale timeout or cancel
+/// cannot wipe out a newer permission prompt.
+pub(super) fn apply_ui_response(
+    state: &mut ThreadState,
+    record: &Value,
+    at_ms: i64,
+) -> Vec<EventBody> {
+    let Some(active) = state.runtime.dialog.as_ref() else {
+        return Vec::new();
+    };
+    if let Some(id) = record
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        && active.id != id
+    {
         return Vec::new();
     }
     end_dialog_wait(state, at_ms)
