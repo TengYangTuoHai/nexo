@@ -84,6 +84,8 @@ def read_response(expected_id):
         if not line:
             continue
         msg = json.loads(line)
+        if msg.get("method") == "session/cancel":
+            return {"cancelled_by_client": True}
         if msg.get("id") == expected_id and "result" in msg:
             return msg["result"]
     return None
@@ -103,6 +105,9 @@ def main() -> None:
     mode_id = "default"
     model_id = "gemini-4-neon"
     thought_level = "high"
+    client_capabilities = {}
+    token_turns = 0
+    fork_counter = 0
 
     for line in sys.stdin:
         line = line.strip()
@@ -113,6 +118,7 @@ def main() -> None:
         method = msg.get("method", "")
         params = msg.get("params") or {}
         if method == "initialize":
+            client_capabilities = params.get("clientCapabilities") or {}
             send({
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -229,6 +235,9 @@ def main() -> None:
                     },
                 })
                 reply = read_response(perm_id) or {}
+                if reply.get("cancelled_by_client"):
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled"}})
+                    continue
                 outcome = (reply.get("outcome") or {}).get("optionId", "cancelled")
                 send({
                     "jsonrpc": "2.0",
@@ -242,6 +251,139 @@ def main() -> None:
                     },
                 })
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            elif "ask question" in text:
+                elicitation_caps = (client_capabilities.get("elicitation") or {})
+                if elicitation_caps.get("form") != {}:
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "elicitation:missing-capability"},
+                            },
+                        },
+                    })
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                    continue
+                elicit_id = "1"
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "elicitation/create",
+                    "id": elicit_id,
+                    "params": {
+                        "sessionId": session_id,
+                        "toolCallId": "call_ask_1",
+                        "mode": "form",
+                        "message": "The agent has 2 questions.",
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": {
+                                "q1": {
+                                    "type": "string",
+                                    "title": "Pick a color",
+                                    "oneOf": [
+                                        {"const": "1", "title": "Red"},
+                                        {"const": "2", "title": "Blue"},
+                                    ],
+                                },
+                                "q1_other": {
+                                    "type": "string",
+                                    "title": "Other",
+                                    "description": "Optional free-form answer to: Pick a color",
+                                },
+                                "q2": {
+                                    "type": "array",
+                                    "title": "Pick fruits",
+                                    "items": {
+                                        "anyOf": [
+                                            {"const": "1", "title": "Apple"},
+                                            {"const": "2", "title": "Banana"},
+                                        ]
+                                    },
+                                },
+                                "q2_other": {
+                                    "type": "string",
+                                    "title": "Other",
+                                    "description": "Optional free-form answer to: Pick fruits",
+                                },
+                            },
+                        },
+                    },
+                })
+                reply = read_response(elicit_id) or {}
+                if reply.get("cancelled_by_client"):
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled"}})
+                    continue
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {
+                                "type": "text",
+                                "text": f"elicitation:{json.dumps(reply, sort_keys=True, separators=(',', ':'))}",
+                            },
+                        },
+                    },
+                })
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            elif "hit max tokens" in text:
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "max_tokens"}})
+            elif "refuse turn" in text:
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "refusal"}})
+            elif "count tokens" in text:
+                token_turns += 1
+                if token_turns == 1:
+                    step = {
+                        "inputTokens": 100,
+                        "outputTokens": 20,
+                        "cachedReadTokens": 300,
+                        "cachedWriteTokens": 0,
+                        "thoughtTokens": 10,
+                        "totalTokens": 420,
+                    }
+                    final = {
+                        "inputTokens": 250,
+                        "outputTokens": 45,
+                        "cachedReadTokens": 700,
+                        "cachedWriteTokens": 5,
+                        "thoughtTokens": 20,
+                        "totalTokens": 1000,
+                    }
+                    used = 950
+                else:
+                    step = {
+                        "inputTokens": 50,
+                        "outputTokens": 10,
+                        "cachedReadTokens": 150,
+                        "cachedWriteTokens": 2,
+                        "thoughtTokens": 4,
+                        "totalTokens": 212,
+                    }
+                    final = step
+                    used = 1100
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "usage_update",
+                            "used": used,
+                            "size": 1048576,
+                            "_meta": {"antigravity": {"turnUsage": step}},
+                        },
+                    },
+                })
+                send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"stopReason": "end_turn", "usage": final},
+                })
             elif "read image" in text:
                 image_path = os.path.join(os.getcwd(), "sample.png")
                 send({
@@ -307,6 +449,17 @@ def main() -> None:
                     "params": {
                         "sessionId": session_id,
                         "update": {
+                            "sessionUpdate": "session_info_update",
+                            "title": f"Session for {text}",
+                        },
+                    },
+                })
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
                             "sessionUpdate": "agent_thought_chunk",
                             "content": {"type": "text", "text": "Thinking"},
                         },
@@ -357,6 +510,11 @@ def main() -> None:
                     },
                 })
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif method == "session/fork":
+            fork_counter += 1
+            src = params.get("sessionId") or session_id
+            forked_id = f"{src}-fork-{fork_counter}"
+            send({"jsonrpc": "2.0", "id": req_id, "result": session_payload(forked_id, mode_id)})
         elif method == "session/close":
             send({"jsonrpc": "2.0", "id": req_id, "result": {}})
         elif method == "session/cancel":

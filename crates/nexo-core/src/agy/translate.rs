@@ -72,11 +72,64 @@ pub struct PermissionOption {
     pub kind: String,
 }
 
-/// A pending ACP permission request waiting for a user decision.
+/// One selectable option offered by an ACP form elicitation property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElicitationOption {
+    pub const_value: String,
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// Schema kind for one form elicitation field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElicitationFieldKind {
+    Select {
+        options: Vec<ElicitationOption>,
+        multi_select: bool,
+        other_key: Option<String>,
+    },
+    Boolean,
+    Text,
+    Integer,
+    Number,
+}
+
+/// One parsed field from an ACP `elicitation/create` `requestedSchema`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElicitationField {
+    pub key: String,
+    pub kind: ElicitationFieldKind,
+}
+
+/// A pending ACP agent-initiated dialog waiting for a user decision.
 #[derive(Debug, Clone)]
-pub struct PendingPermission {
-    pub rpc_id: RequestId,
-    pub options: Vec<PermissionOption>,
+pub enum PendingDialog {
+    Permission {
+        rpc_id: RequestId,
+        options: Vec<PermissionOption>,
+    },
+    Elicitation {
+        rpc_id: RequestId,
+        fields: Vec<ElicitationField>,
+    },
+}
+
+impl PendingDialog {
+    #[must_use]
+    pub fn rpc_id(&self) -> &RequestId {
+        match self {
+            PendingDialog::Permission { rpc_id, .. }
+            | PendingDialog::Elicitation { rpc_id, .. } => rpc_id,
+        }
+    }
+
+    #[must_use]
+    pub fn cancelled_answer(&self) -> Value {
+        match self {
+            PendingDialog::Permission { .. } => cancelled_permission_answer(),
+            PendingDialog::Elicitation { .. } => cancelled_elicitation_answer(),
+        }
+    }
 }
 
 /// Which of the two queues a prompt waits in while a turn is running.
@@ -94,17 +147,106 @@ pub struct QueuedPrompt {
     pub images: Vec<Value>,
 }
 
-/// Current context window usage reported via `usage_update`.
+/// Cumulative token counters for one turn or finished turns in a session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenBuckets {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+/// Current context window usage and cumulative session token counters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Meter {
     pub context_used: Option<u64>,
     pub context_size: Option<u64>,
+    /// Tokens committed from completed or failed turns in this session.
+    pub committed: TokenBuckets,
+    /// High-water token counters reported for the active turn.
+    pub turn: TokenBuckets,
+    /// Whether any token usage payload has been observed in this session.
+    pub has_tokens: bool,
+}
+
+impl Meter {
+    #[must_use]
+    pub fn total_tokens(&self) -> TokenBuckets {
+        TokenBuckets {
+            input: self.committed.input.saturating_add(self.turn.input),
+            output: self.committed.output.saturating_add(self.turn.output),
+            cache_read: self.committed.cache_read.saturating_add(self.turn.cache_read),
+            cache_write: self.committed.cache_write.saturating_add(self.turn.cache_write),
+        }
+    }
+
+    /// Incorporates an ACP `turnUsage` / `PromptResponse.usage` payload for the
+    /// active turn using channel-wise max so stale frames never shrink totals.
+    /// Returns `true` when token state was first seen or increased.
+    pub fn observe_turn_usage(&mut self, payload: &Value) -> bool {
+        let input = payload.get("inputTokens").and_then(Value::as_u64);
+        let output = payload.get("outputTokens").and_then(Value::as_u64);
+        let cache_read = payload
+            .get("cachedReadTokens")
+            .or_else(|| payload.get("cacheReadTokens"))
+            .and_then(Value::as_u64);
+        let cache_write = payload
+            .get("cachedWriteTokens")
+            .or_else(|| payload.get("cacheWriteTokens"))
+            .and_then(Value::as_u64);
+        if input.is_none() && output.is_none() && cache_read.is_none() && cache_write.is_none() {
+            return false;
+        }
+        let prev_has = self.has_tokens;
+        let prev_turn = self.turn;
+        if let Some(value) = input {
+            self.turn.input = self.turn.input.max(value);
+        }
+        if let Some(value) = output {
+            self.turn.output = self.turn.output.max(value);
+        }
+        if let Some(value) = cache_read {
+            self.turn.cache_read = self.turn.cache_read.max(value);
+        }
+        if let Some(value) = cache_write {
+            self.turn.cache_write = self.turn.cache_write.max(value);
+        }
+        self.has_tokens = true;
+        self.has_tokens != prev_has || self.turn != prev_turn
+    }
+
+    /// Moves the active turn's high-water counters into committed session totals.
+    pub fn commit_turn(&mut self) {
+        self.committed = self.total_tokens();
+        self.turn = TokenBuckets::default();
+    }
+
+    /// Builds a whole-row `usage_update` record, keeping cumulative token keys
+    /// once any token usage payload has been observed so context-only frames
+    /// never wipe token totals.
+    #[must_use]
+    pub fn usage_record(&self) -> Value {
+        let mut record = json!({
+            "type": "usage_update",
+            "contextUsed": self.context_used,
+            "contextSize": self.context_size,
+        });
+        if self.has_tokens {
+            let total = self.total_tokens();
+            record["inputTokens"] = json!(total.input);
+            record["outputTokens"] = json!(total.output);
+            record["cacheReadTokens"] = json!(total.cache_read);
+            record["cacheWriteTokens"] = json!(total.cache_write);
+        }
+        record
+    }
 }
 
 #[derive(Debug, Clone)]
 enum StepBlock {
     Thinking(String),
     Text(String),
+    Image { data: String, mime_type: String },
 }
 
 impl StepBlock {
@@ -112,8 +254,18 @@ impl StepBlock {
         match self {
             StepBlock::Thinking(thinking) => json!({ "type": "thinking", "thinking": thinking }),
             StepBlock::Text(text) => json!({ "type": "text", "text": text }),
+            StepBlock::Image { data, mime_type } => {
+                json!({ "type": "image", "data": data, "mimeType": mime_type })
+            }
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiffBlock {
+    path: String,
+    old_text: Option<String>,
+    new_text: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -124,8 +276,12 @@ struct ToolState {
     kind: String,
     args: Value,
     location: Option<(String, Option<u64>)>,
+    diffs: Vec<DiffBlock>,
     output: String,
     images: Vec<Value>,
+    emitted_name: String,
+    emitted_args: Value,
+    emitted_images: Vec<Value>,
     started: bool,
     finished: bool,
 }
@@ -138,26 +294,27 @@ pub struct LocalImageRead {
     pub path: String,
 }
 
-/// Records and pending-permission side effects produced by one ACP frame.
+/// Records and pending-dialog side effects produced by one ACP frame.
 #[derive(Debug, Default)]
 pub struct Translated {
     pub records: Vec<Value>,
     /// Completed read tool calls whose images live on disk rather than inline
     /// in the ACP frame.
     pub image_reads: Vec<LocalImageRead>,
-    /// Permission requests that should be answered with `cancelled` because the
-    /// turn or session ended before the person answered.
-    pub abandoned: Vec<PendingPermission>,
+    /// Pending dialogs that should be answered as cancelled because the turn
+    /// or session ended before the person answered.
+    pub abandoned: Vec<PendingDialog>,
     /// Answer to send back immediately to an agent-initiated JSON-RPC request.
     pub answer: Option<(RequestId, Value)>,
-    /// Method-not-found error to send back for unsupported agent requests.
-    pub refuse: Option<(RequestId, String)>,
+    /// JSON-RPC error `(id, code, message)` to send back for unsupported agent requests.
+    pub refuse: Option<(RequestId, i64, String)>,
 }
 
 /// Mutable state for one `agy acp` session.
 #[derive(Debug)]
 pub struct Session {
     pub session_id: String,
+    pub session_name: Option<String>,
     pub model: Option<ModelRow>,
     pub effort: Option<String>,
     pub work_mode: String,
@@ -182,9 +339,10 @@ pub struct Session {
     blocks: Vec<StepBlock>,
     /// Tool call state keyed by ACP `toolCallId`.
     tools: HashMap<String, ToolState>,
-    /// Pending permission dialogs keyed by the daemon dialog id.
-    permissions: HashMap<String, PendingPermission>,
+    /// Pending dialogs (permission requests and elicitations) keyed by daemon dialog id.
+    dialogs: HashMap<String, PendingDialog>,
     next_permission: u64,
+    next_elicitation: u64,
     /// Base model ids whose `configOptions` entry was seen.
     has_model_config: bool,
     has_effort_config: bool,
@@ -201,6 +359,7 @@ impl Session {
         let bypass = mode == AGY_BYPASS;
         Session {
             session_id: String::new(),
+            session_name: None,
             model: None,
             effort: None,
             work_mode: mode,
@@ -217,8 +376,9 @@ impl Session {
             next_queue: 0,
             blocks: Vec::new(),
             tools: HashMap::new(),
-            permissions: HashMap::new(),
+            dialogs: HashMap::new(),
             next_permission: 0,
+            next_elicitation: 0,
             has_model_config: false,
             has_effort_config: false,
         }
@@ -367,12 +527,16 @@ impl Session {
 
     #[must_use]
     pub fn state_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "sessionId": (!self.session_id.is_empty()).then_some(&self.session_id),
             "model": self.model_value(),
             "thinkingLevel": self.effort,
             "isStreaming": self.turn_active,
-        })
+        });
+        if let Some(name) = &self.session_name {
+            value["sessionName"] = json!(name);
+        }
+        value
     }
 
     #[must_use]
@@ -438,17 +602,20 @@ impl Session {
         })
     }
 
-    pub fn take_permission(&mut self, dialog_id: &str) -> Option<PendingPermission> {
-        self.permissions.remove(dialog_id)
+    pub fn take_dialog(&mut self, dialog_id: &str) -> Option<PendingDialog> {
+        self.dialogs.remove(dialog_id)
     }
 
-    pub fn drain_permissions(&mut self) -> Vec<PendingPermission> {
-        self.permissions.drain().map(|(_, entry)| entry).collect()
+    pub fn drain_dialogs(&mut self) -> Vec<(String, PendingDialog)> {
+        let mut drained: Vec<(String, PendingDialog)> = self.dialogs.drain().collect();
+        drained.sort_by(|a, b| a.0.cmp(&b.0));
+        drained
     }
 
     /// Marks a prompt turn as started and emits the daemon's `agent_start` plus
     /// the echoed user message row.
     pub fn start_turn(&mut self, text: &str, images: &[Value]) -> Vec<Value> {
+        self.meter.commit_turn();
         self.turn_active = true;
         self.aborted = false;
         self.blocks.clear();
@@ -474,21 +641,58 @@ impl Session {
     pub fn finish_turn(&mut self, result: &Value) -> Translated {
         let mut out = Translated::default();
         self.flush_blocks(&mut out.records);
-        out.abandoned = self.drain_permissions();
+        self.abandon_dialogs(&mut out);
+        if let Some(usage) = result
+            .get("usage")
+            .or_else(|| result.pointer("/_meta/antigravity/turnUsage"))
+            && self.meter.observe_turn_usage(usage)
+        {
+            out.records.push(self.meter.usage_record());
+        }
+        self.meter.commit_turn();
         self.turn_active = false;
         let stop_reason = result
             .get("stopReason")
             .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
             .unwrap_or("end_turn");
         let was_aborted = self.aborted || stop_reason == "cancelled";
         self.aborted = false;
         if was_aborted {
-            out.records.push(json!({
-                "type": "agent_failed",
-                "error": "the turn was interrupted",
-            }));
+            out.records.push(json!({ "type": "agent_aborted" }));
         } else {
-            out.records.push(json!({ "type": "agent_settled" }));
+            match stop_reason {
+                "end_turn" => {
+                    out.records.push(json!({ "type": "agent_settled" }));
+                }
+                "max_tokens" => {
+                    out.records.push(json!({
+                        "type": "notice",
+                        "text": "Antigravity stopped because the output reached the token limit.",
+                    }));
+                    out.records.push(json!({ "type": "agent_settled" }));
+                }
+                "max_turn_requests" => {
+                    out.records.push(json!({
+                        "type": "notice",
+                        "text": "Antigravity stopped because the turn reached its request limit.",
+                    }));
+                    out.records.push(json!({ "type": "agent_settled" }));
+                }
+                "refusal" => {
+                    out.records.push(json!({
+                        "type": "agent_failed",
+                        "error": "Antigravity refused to complete this turn",
+                    }));
+                }
+                other => {
+                    out.records.push(json!({
+                        "type": "notice",
+                        "text": format!("Antigravity ended the turn ({other})."),
+                    }));
+                    out.records.push(json!({ "type": "agent_settled" }));
+                }
+            }
         }
         out
     }
@@ -498,7 +702,8 @@ impl Session {
     pub fn fail_turn(&mut self, message: &str) -> Translated {
         let mut out = Translated::default();
         self.flush_blocks(&mut out.records);
-        out.abandoned = self.drain_permissions();
+        self.abandon_dialogs(&mut out);
+        self.meter.commit_turn();
         self.turn_active = false;
         self.aborted = false;
         out.records.push(json!({
@@ -506,6 +711,17 @@ impl Session {
             "error": message,
         }));
         out
+    }
+
+    fn abandon_dialogs(&mut self, out: &mut Translated) {
+        for (dialog_id, pending) in self.drain_dialogs() {
+            out.records.push(json!({
+                "type": "extension_ui_response",
+                "id": dialog_id,
+                "cancelled": true,
+            }));
+            out.abandoned.push(pending);
+        }
     }
 
     fn flush_blocks(&mut self, records: &mut Vec<Value>) {
@@ -524,8 +740,10 @@ impl Session {
 #[must_use]
 pub fn notification(state: &mut Session, method: &str, params: &Value) -> Translated {
     let mut out = Translated::default();
-    if method != "session/update" {
-        return out;
+    match method {
+        "session/update" => {}
+        "elicitation/complete" => return out,
+        _ => return out,
     }
     let update = &params["update"];
     let kind = update
@@ -545,6 +763,9 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
                     "type": "message_update",
                     "assistantMessageEvent": { "type": "text_delta", "delta": text },
                 }));
+            }
+            for (data, mime_type) in chunk_images(&update["content"]) {
+                state.blocks.push(StepBlock::Image { data, mime_type });
             }
         }
         "agent_thought_chunk" => {
@@ -626,21 +847,34 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
                 out.records.push(state.state_record());
             }
         }
+        "session_info_update" => {
+            if let Some(title) = update
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                && state.session_name.as_deref() != Some(title)
+            {
+                state.session_name = Some(title.to_owned());
+                out.records.push(state.state_record());
+            }
+        }
         "usage_update" => {
             let used = update.get("used").and_then(Value::as_u64);
             let size = update.get("size").and_then(Value::as_u64);
-            if used.is_some() || size.is_some() {
-                if used.is_some() {
-                    state.meter.context_used = used;
-                }
-                if size.is_some() {
-                    state.meter.context_size = size;
-                }
-                out.records.push(json!({
-                    "type": "usage_update",
-                    "contextUsed": state.meter.context_used,
-                    "contextSize": state.meter.context_size,
-                }));
+            let context_updated = used.is_some() || size.is_some();
+            if used.is_some() {
+                state.meter.context_used = used;
+            }
+            if size.is_some() {
+                state.meter.context_size = size;
+            }
+            let tokens_changed = update
+                .pointer("/_meta/antigravity/turnUsage")
+                .or_else(|| update.get("usage"))
+                .is_some_and(|usage| state.meter.observe_turn_usage(usage));
+            if context_updated || tokens_changed {
+                out.records.push(state.meter.usage_record());
             }
         }
         _ => {}
@@ -648,14 +882,22 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
     out
 }
 
-/// Parses an agent-initiated JSON-RPC request (`session/request_permission`, etc.).
+/// Parses an agent-initiated JSON-RPC request (`session/request_permission`,
+/// `elicitation/create`, etc.).
 #[must_use]
 pub fn server_request(state: &mut Session, id: RequestId, method: &str, params: &Value) -> Translated {
-    let mut out = Translated::default();
-    if method != "session/request_permission" {
-        out.refuse = Some((id, format!("unsupported ACP client method: {method}")));
-        return out;
+    match method {
+        "session/request_permission" => permission_request(state, id, params),
+        "elicitation/create" => elicitation_request(state, id, params),
+        _ => Translated {
+            refuse: Some((id, -32601, format!("unsupported ACP client method: {method}"))),
+            ..Translated::default()
+        },
     }
+}
+
+fn permission_request(state: &mut Session, id: RequestId, params: &Value) -> Translated {
+    let mut out = Translated::default();
     let options = parse_permission_options(params.get("options"));
     if options.is_empty() {
         out.answer = Some((id, cancelled_permission_answer()));
@@ -674,9 +916,9 @@ pub fn server_request(state: &mut Session, id: RequestId, method: &str, params: 
         .iter()
         .map(display_permission_label)
         .collect();
-    state.permissions.insert(
+    state.dialogs.insert(
         dialog_id.clone(),
-        PendingPermission {
+        PendingDialog::Permission {
             rpc_id: id,
             options,
         },
@@ -692,36 +934,69 @@ pub fn server_request(state: &mut Session, id: RequestId, method: &str, params: 
     out
 }
 
+fn elicitation_request(state: &mut Session, id: RequestId, params: &Value) -> Translated {
+    let mut out = Translated::default();
+    let mode = match params.get("mode") {
+        None | Some(Value::Null) => "form",
+        Some(value) => value.as_str().unwrap_or(""),
+    };
+    if mode != "form" {
+        out.refuse = Some((
+            id,
+            -32602,
+            format!("unsupported ACP elicitation mode: {mode}"),
+        ));
+        return out;
+    }
+    let (fields, questions) = parse_elicitation_schema(params.get("requestedSchema"));
+    if fields.is_empty() {
+        out.answer = Some((id, cancelled_elicitation_answer()));
+        return out;
+    }
+    state.next_elicitation += 1;
+    let dialog_id = format!("agy-q{}", state.next_elicitation);
+    let title = params
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("Antigravity is asking");
+    state.dialogs.insert(
+        dialog_id.clone(),
+        PendingDialog::Elicitation { rpc_id: id, fields },
+    );
+    out.records.push(json!({
+        "type": "extension_ui_request",
+        "id": dialog_id,
+        "method": "ask",
+        "title": title,
+        "questions": questions,
+    }));
+    out
+}
+
 /// Turns a user's dialog answer back into an ACP `RequestPermissionResponse`.
 #[must_use]
-pub fn permission_answer(pending: &PendingPermission, label: Option<&str>, cancelled: bool) -> Value {
+pub fn permission_answer(options: &[PermissionOption], label: Option<&str>, cancelled: bool) -> Value {
     if cancelled {
         return cancelled_permission_answer();
     }
     let Some(label) = label else {
         return cancelled_permission_answer();
     };
-    let chosen = pending
-        .options
+    let chosen = options
         .iter()
         .find(|option| display_permission_label(option).eq_ignore_ascii_case(label))
         .or_else(|| {
-            pending
-                .options
+            options
                 .iter()
                 .find(|option| option.name.eq_ignore_ascii_case(label))
         })
         .or_else(|| {
             if label.eq_ignore_ascii_case(ALLOW_LABEL) {
-                pending
-                    .options
-                    .iter()
-                    .find(|option| option.kind == "allow_once")
+                options.iter().find(|option| option.kind == "allow_once")
             } else if label.eq_ignore_ascii_case(DENY_LABEL) {
-                pending
-                    .options
-                    .iter()
-                    .find(|option| option.kind == "reject_once")
+                options.iter().find(|option| option.kind == "reject_once")
             } else {
                 None
             }
@@ -744,6 +1019,114 @@ pub fn cancelled_permission_answer() -> Value {
             "outcome": "cancelled",
         }
     })
+}
+
+/// Turns a user's `ask` dialog answer back into an ACP `ElicitationResponse`.
+#[must_use]
+pub fn elicitation_answer(fields: &[ElicitationField], value: Option<&str>, cancelled: bool) -> Value {
+    if cancelled {
+        return cancelled_elicitation_answer();
+    }
+    let answers: HashMap<String, String> = value
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|parsed| parsed.get("answers").and_then(Value::as_array).cloned())
+        .map(|items| {
+            items
+                .into_iter()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_str()?.to_owned();
+                    let answer = item
+                        .get("answer")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    Some((id, answer))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut content = serde_json::Map::new();
+    for field in fields {
+        let Some(raw) = answers.get(&field.key).map(String::as_str) else {
+            continue;
+        };
+        match &field.kind {
+            ElicitationFieldKind::Select {
+                options,
+                multi_select: false,
+                other_key,
+            } => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(opt) = options
+                    .iter()
+                    .find(|opt| opt.label.eq_ignore_ascii_case(trimmed) || opt.const_value == trimmed)
+                {
+                    content.insert(field.key.clone(), json!(opt.const_value));
+                } else if let Some(ok) = other_key {
+                    content.insert(ok.clone(), json!(trimmed));
+                } else {
+                    content.insert(field.key.clone(), json!(trimmed));
+                }
+            }
+            ElicitationFieldKind::Select {
+                options,
+                multi_select: true,
+                other_key,
+            } => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let (selected, unmatched) = parse_multi_select_answer(trimmed, options);
+                if !selected.is_empty() {
+                    content.insert(field.key.clone(), json!(selected));
+                }
+                if let Some(extra) = unmatched
+                    && let Some(ok) = other_key
+                {
+                    content.insert(ok.clone(), json!(extra));
+                }
+            }
+            ElicitationFieldKind::Boolean => match raw.trim().to_ascii_lowercase().as_str() {
+                "yes" | "true" => {
+                    content.insert(field.key.clone(), json!(true));
+                }
+                "no" | "false" => {
+                    content.insert(field.key.clone(), json!(false));
+                }
+                _ => {}
+            },
+            ElicitationFieldKind::Text => {
+                if !raw.is_empty() {
+                    content.insert(field.key.clone(), json!(raw));
+                }
+            }
+            ElicitationFieldKind::Integer => {
+                if let Ok(number) = raw.trim().parse::<i64>() {
+                    content.insert(field.key.clone(), json!(number));
+                }
+            }
+            ElicitationFieldKind::Number => {
+                if let Ok(number) = raw.trim().parse::<f64>()
+                    && number.is_finite()
+                {
+                    content.insert(field.key.clone(), json!(number));
+                }
+            }
+        }
+    }
+    json!({
+        "action": "accept",
+        "content": content,
+    })
+}
+
+#[must_use]
+pub fn cancelled_elicitation_answer() -> Value {
+    json!({ "action": "cancel" })
 }
 
 /// Formats an ACP prompt content array from daemon text and image blocks.
@@ -956,23 +1339,60 @@ fn handle_tool_update(state: &mut Session, update: &Value, out: &mut Translated)
     if tool.location.is_none() {
         tool.location = first_location(update);
     }
+    let inline_images = tool_output_images(update);
+    let had_inline_images = !inline_images.is_empty();
+    for image in inline_images {
+        if !tool.images.contains(&image) {
+            tool.images.push(image);
+        }
+    }
+    for diff in tool_output_diffs(update) {
+        if !tool.diffs.contains(&diff) {
+            tool.diffs.push(diff);
+        }
+    }
+    let name = canonical_tool_name(&tool.raw_name, &tool.title, &tool.kind, &tool.args);
+    let args = normalize_tool_args(
+        &name,
+        &tool.title,
+        &tool.args,
+        tool.location.as_ref(),
+        &tool.diffs,
+    );
+    tool.name = name.clone();
     if !tool.started {
         tool.started = true;
-        let name = canonical_tool_name(&tool.raw_name, &tool.title, &tool.kind, &tool.args);
-        let args = normalize_tool_args(&name, &tool.title, &tool.args, tool.location.as_ref());
-        tool.name = name.clone();
+        tool.emitted_name = name.clone();
+        tool.emitted_args = args.clone();
+        tool.emitted_images = tool.images.clone();
         out.records.push(json!({
             "type": "tool_execution_start",
             "toolCallId": id,
             "toolName": name,
             "args": args,
         }));
-    }
-    let inline_images = tool_output_images(update);
-    let had_inline_images = !inline_images.is_empty();
-    for image in inline_images {
-        if !tool.images.contains(&image) {
-            tool.images.push(image);
+    } else if !tool.finished {
+        let name_changed = name != tool.emitted_name;
+        let args_changed = args != tool.emitted_args;
+        let images_changed = !tool.images.is_empty() && tool.images != tool.emitted_images;
+        if name_changed || args_changed || images_changed {
+            let mut update_record = json!({
+                "type": "tool_execution_update",
+                "toolCallId": id,
+            });
+            if name_changed {
+                update_record["toolName"] = json!(name);
+                tool.emitted_name = name;
+            }
+            if args_changed {
+                update_record["args"] = args.clone();
+                tool.emitted_args = args;
+            }
+            if images_changed {
+                update_record["details"] = json!({ "images": tool.images });
+                tool.emitted_images = tool.images.clone();
+            }
+            out.records.push(update_record);
         }
     }
     if let Some(output) = tool_output_text(update, had_inline_images)
@@ -1171,6 +1591,7 @@ fn normalize_tool_args(
     title: &str,
     raw_input: &Value,
     location: Option<&(String, Option<u64>)>,
+    diffs: &[DiffBlock],
 ) -> Value {
     let mut map = raw_input.as_object().cloned().unwrap_or_default();
 
@@ -1263,6 +1684,56 @@ fn normalize_tool_args(
         }
     }
 
+    if !diffs.is_empty() {
+        if !map.contains_key("path")
+            && !map.contains_key("file_path")
+            && !map.contains_key("notebook_path")
+            && !map.contains_key("url")
+            && let Some(path) = diffs
+                .iter()
+                .map(|diff| diff.path.as_str())
+                .find(|path| !path.is_empty())
+        {
+            map.insert("path".to_owned(), Value::String(path.to_owned()));
+        }
+        let has_content_fields = map.contains_key("oldText")
+            || map.contains_key("old_string")
+            || map.contains_key("newText")
+            || map.contains_key("new_string")
+            || map.contains_key("edits")
+            || map.contains_key("content");
+        if !has_content_fields {
+            if diffs.len() == 1 {
+                let diff = &diffs[0];
+                if let Some(old) = &diff.old_text {
+                    map.insert("oldText".to_owned(), Value::String(old.clone()));
+                    map.insert(
+                        "newText".to_owned(),
+                        Value::String(diff.new_text.clone().unwrap_or_default()),
+                    );
+                } else if let Some(new) = &diff.new_text {
+                    if name == "write" {
+                        map.insert("content".to_owned(), Value::String(new.clone()));
+                    } else {
+                        map.insert("oldText".to_owned(), Value::String(String::new()));
+                        map.insert("newText".to_owned(), Value::String(new.clone()));
+                    }
+                }
+            } else {
+                let edits: Vec<Value> = diffs
+                    .iter()
+                    .map(|diff| {
+                        json!({
+                            "oldText": diff.old_text.as_deref().unwrap_or(""),
+                            "newText": diff.new_text.as_deref().unwrap_or(""),
+                        })
+                    })
+                    .collect();
+                map.insert("edits".to_owned(), Value::Array(edits));
+            }
+        }
+    }
+
     let trimmed_title = title.trim();
     if name == "bash"
         && !map.contains_key("description")
@@ -1278,22 +1749,56 @@ fn normalize_tool_args(
     Value::Object(map)
 }
 
+fn block_text(block: &Value) -> Option<String> {
+    let kind = block.get("type").and_then(Value::as_str);
+    match kind {
+        Some("resource") => block
+            .get("resource")
+            .and_then(|resource| resource.get("text"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        Some("resource_link") => {
+            let uri = trimmed_nonempty(block.get("uri"))?;
+            let label = trimmed_nonempty(block.get("name"))
+                .or_else(|| trimmed_nonempty(block.get("title")));
+            Some(match label {
+                Some(label) => format!("[{label}]({uri})"),
+                None => uri.to_owned(),
+            })
+        }
+        Some("text") | None => block.get("text").and_then(Value::as_str).map(str::to_owned),
+        _ => None,
+    }
+}
+
 fn chunk_text(content: &Value) -> String {
     if content.is_object() {
-        return content
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        return block_text(content).unwrap_or_default();
     }
     if let Some(parts) = content.as_array() {
         return parts
             .iter()
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .collect::<Vec<&str>>()
+            .filter_map(block_text)
+            .collect::<Vec<String>>()
             .join("");
     }
     String::new()
+}
+
+fn chunk_images(content: &Value) -> Vec<(String, String)> {
+    let extract = |block: &Value| -> Option<(String, String)> {
+        let image = image_block(block)?;
+        let data = image.get("data")?.as_str()?.to_owned();
+        let mime_type = image.get("mimeType")?.as_str()?.to_owned();
+        Some((data, mime_type))
+    };
+    if content.is_object() {
+        return extract(content).into_iter().collect();
+    }
+    if let Some(parts) = content.as_array() {
+        return parts.iter().filter_map(extract).collect();
+    }
+    Vec::new()
 }
 
 fn image_block(block: &Value) -> Option<Value> {
@@ -1336,6 +1841,35 @@ fn image_block(block: &Value) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+fn tool_output_diffs(update: &Value) -> Vec<DiffBlock> {
+    let Some(items) = update.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut diffs = Vec::new();
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("diff") {
+            continue;
+        }
+        let path = item
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .unwrap_or("")
+            .to_owned();
+        let old_text = item.get("oldText").and_then(Value::as_str).map(str::to_owned);
+        let new_text = item.get("newText").and_then(Value::as_str).map(str::to_owned);
+        if !path.is_empty() || old_text.is_some() || new_text.is_some() {
+            diffs.push(DiffBlock {
+                path,
+                old_text,
+                new_text,
+            });
+        }
+    }
+    diffs
 }
 
 fn tool_output_images(update: &Value) -> Vec<Value> {
@@ -1428,6 +1962,11 @@ fn tool_output_text(update: &Value, has_inline_images: bool) -> Option<String> {
                 && let Some(path) = item.get("path").and_then(Value::as_str)
             {
                 chunks.push(format!("modified {path}"));
+            } else if item.get("type").and_then(Value::as_str) == Some("terminal")
+                && let Some(tid) = item.get("terminalId").and_then(Value::as_str)
+                && !tid.trim().is_empty()
+            {
+                chunks.push(format!("terminal {}", tid.trim()));
             }
         }
         if !chunks.is_empty() {
@@ -1578,6 +2117,326 @@ fn parse_permission_options(options: Option<&Value>) -> Vec<PermissionOption> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn natural_key(key: &str) -> (&str, Option<u64>, &str) {
+    let digit_start = key
+        .bytes()
+        .rposition(|byte| !byte.is_ascii_digit())
+        .map_or(0, |pos| pos + 1);
+    if digit_start < key.len()
+        && let Ok(num) = key[digit_start..].parse::<u64>()
+    {
+        (&key[..digit_start], Some(num), key)
+    } else {
+        (key, None, key)
+    }
+}
+
+fn trimmed_nonempty(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+fn parse_schema_options(schema: &Value) -> Vec<ElicitationOption> {
+    if let Some(items) = schema
+        .get("oneOf")
+        .or_else(|| schema.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        let parsed: Vec<ElicitationOption> = items
+            .iter()
+            .filter_map(|item| {
+                let const_value = item
+                    .get("const")
+                    .and_then(Value::as_str)
+                    .filter(|val| !val.is_empty())?;
+                let label = trimmed_nonempty(item.get("title"))
+                    .unwrap_or(const_value)
+                    .to_owned();
+                let description = trimmed_nonempty(item.get("description")).map(str::to_owned);
+                Some(ElicitationOption {
+                    const_value: const_value.to_owned(),
+                    label,
+                    description,
+                })
+            })
+            .collect();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        let names = schema.get("enumNames").and_then(Value::as_array);
+        return values
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, value)| {
+                let const_value = value.as_str().filter(|val| !val.is_empty())?;
+                let label = names
+                    .and_then(|list| trimmed_nonempty(list.get(idx)))
+                    .unwrap_or(const_value)
+                    .to_owned();
+                Some(ElicitationOption {
+                    const_value: const_value.to_owned(),
+                    label,
+                    description: None,
+                })
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+fn is_choice_property(prop: &Value) -> bool {
+    let prop_type = prop.get("type").and_then(Value::as_str);
+    if prop_type == Some("array") {
+        prop.get("items")
+            .is_some_and(|items| !parse_schema_options(items).is_empty())
+    } else {
+        matches!(prop_type, None | Some("string")) && !parse_schema_options(prop).is_empty()
+    }
+}
+
+fn is_plain_string_property(prop: &Value) -> bool {
+    prop.get("type").and_then(Value::as_str) == Some("string")
+        && prop.get("oneOf").is_none()
+        && prop.get("anyOf").is_none()
+        && prop.get("enum").is_none()
+}
+
+fn option_values_json(options: &[ElicitationOption]) -> Vec<Value> {
+    options
+        .iter()
+        .map(|opt| match &opt.description {
+            Some(description) => json!({ "label": opt.label, "description": description }),
+            None => json!({ "label": opt.label }),
+        })
+        .collect()
+}
+
+fn parse_elicitation_schema(schema: Option<&Value>) -> (Vec<ElicitationField>, Vec<Value>) {
+    let Some(schema) = schema else {
+        return (Vec::new(), Vec::new());
+    };
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return (Vec::new(), Vec::new());
+    };
+    let required: HashSet<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+
+    let mut keys: Vec<&str> = properties.keys().map(String::as_str).collect();
+    keys.sort_unstable_by_key(|key| natural_key(key));
+
+    let mut folded_keys: HashSet<String> = HashSet::new();
+    for key in &keys {
+        if is_choice_property(&properties[*key]) {
+            let other = format!("{key}_other");
+            if properties.get(&other).is_some_and(is_plain_string_property) {
+                folded_keys.insert(other);
+            }
+        }
+    }
+
+    let mut fields = Vec::new();
+    let mut questions = Vec::new();
+    for key in keys {
+        if folded_keys.contains(key) {
+            continue;
+        }
+        let prop = &properties[key];
+        let title = trimmed_nonempty(prop.get("title"));
+        let desc = trimmed_nonempty(prop.get("description"));
+        let prompt = title.or(desc).unwrap_or(key);
+        let description = desc.filter(|text| *text != prompt);
+        let optional = !required.is_empty() && !required.contains(key);
+        let prop_type = prop.get("type").and_then(Value::as_str);
+
+        let (field_kind, mut question) = if prop_type == Some("array") {
+            let Some(options) = prop
+                .get("items")
+                .map(parse_schema_options)
+                .filter(|opts| !opts.is_empty())
+            else {
+                continue;
+            };
+            let candidate = format!("{key}_other");
+            let other_key = folded_keys.contains(&candidate).then_some(candidate);
+            let question = json!({
+                "id": key,
+                "kind": "select",
+                "prompt": prompt,
+                "options": option_values_json(&options),
+                "multiSelect": true,
+                "freeform": other_key.is_some(),
+            });
+            (
+                ElicitationFieldKind::Select {
+                    options,
+                    multi_select: true,
+                    other_key,
+                },
+                question,
+            )
+        } else if prop_type == Some("boolean") {
+            let question = json!({
+                "id": key,
+                "kind": "select",
+                "prompt": prompt,
+                "options": [{ "label": "Yes" }, { "label": "No" }],
+                "multiSelect": false,
+                "freeform": false,
+            });
+            (ElicitationFieldKind::Boolean, question)
+        } else if matches!(prop_type, None | Some("string")) {
+            let options = parse_schema_options(prop);
+            if !options.is_empty() {
+                let candidate = format!("{key}_other");
+                let other_key = folded_keys.contains(&candidate).then_some(candidate);
+                let question = json!({
+                    "id": key,
+                    "kind": "select",
+                    "prompt": prompt,
+                    "options": option_values_json(&options),
+                    "multiSelect": false,
+                    "freeform": other_key.is_some(),
+                });
+                (
+                    ElicitationFieldKind::Select {
+                        options,
+                        multi_select: false,
+                        other_key,
+                    },
+                    question,
+                )
+            } else if prop_type == Some("string") {
+                let mut question = json!({
+                    "id": key,
+                    "kind": "text",
+                    "prompt": prompt,
+                });
+                if let Some(prefill) = prop.get("default").and_then(Value::as_str) {
+                    question["prefill"] = json!(prefill);
+                }
+                (ElicitationFieldKind::Text, question)
+            } else {
+                continue;
+            }
+        } else if prop_type == Some("integer") {
+            let mut question = json!({
+                "id": key,
+                "kind": "text",
+                "prompt": prompt,
+            });
+            if let Some(prefill) = prop.get("default").and_then(|val| match val {
+                Value::Number(num) => num.as_i64().map(|n| n.to_string()),
+                Value::String(text) => Some(text.clone()),
+                _ => None,
+            }) {
+                question["prefill"] = json!(prefill);
+            }
+            (ElicitationFieldKind::Integer, question)
+        } else if prop_type == Some("number") {
+            let mut question = json!({
+                "id": key,
+                "kind": "text",
+                "prompt": prompt,
+            });
+            if let Some(prefill) = prop.get("default").and_then(|val| match val {
+                Value::Number(num) => num.as_f64().filter(|n| n.is_finite()).map(|_| num.to_string()),
+                Value::String(text) => Some(text.clone()),
+                _ => None,
+            }) {
+                question["prefill"] = json!(prefill);
+            }
+            (ElicitationFieldKind::Number, question)
+        } else {
+            continue;
+        };
+
+        if let Some(description) = description {
+            question["description"] = json!(description);
+        }
+        if optional {
+            question["optional"] = json!(true);
+        }
+        fields.push(ElicitationField {
+            key: key.to_owned(),
+            kind: field_kind,
+        });
+        questions.push(question);
+    }
+    (fields, questions)
+}
+
+fn parse_multi_select_answer(raw: &str, options: &[ElicitationOption]) -> (Vec<String>, Option<String>) {
+    // `(pattern, case_insensitive, const_value)` sorted longest-first so an
+    // option containing a comma matches before a shorter prefix option.
+    let mut patterns: Vec<(&str, bool, &str)> = Vec::with_capacity(options.len() * 2);
+    for opt in options {
+        patterns.push((opt.label.as_str(), true, opt.const_value.as_str()));
+        if opt.const_value != opt.label {
+            patterns.push((opt.const_value.as_str(), false, opt.const_value.as_str()));
+        }
+    }
+    patterns.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+
+    let mut selected: Vec<String> = Vec::new();
+    let mut unmatched: Vec<&str> = Vec::new();
+    let mut rest = raw.trim();
+
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let mut matched = None;
+        for &(pat, ignore_case, const_value) in &patterns {
+            if pat.is_empty() || !rest.is_char_boundary(pat.len()) {
+                continue;
+            }
+            let prefix = &rest[..pat.len()];
+            let equals = if ignore_case {
+                prefix.eq_ignore_ascii_case(pat)
+            } else {
+                prefix == pat
+            };
+            if !equals {
+                continue;
+            }
+            let after = &rest[pat.len()..];
+            let after_trimmed = after.trim_start();
+            if after_trimmed.is_empty() || after_trimmed.starts_with(',') {
+                matched = Some((const_value, after_trimmed));
+                break;
+            }
+        }
+        if let Some((const_value, after)) = matched {
+            if !selected.iter().any(|existing| existing == const_value) {
+                selected.push(const_value.to_owned());
+            }
+            rest = after.strip_prefix(',').unwrap_or(after);
+        } else if let Some((head, tail)) = rest.split_once(',') {
+            let piece = head.trim();
+            if !piece.is_empty() {
+                unmatched.push(piece);
+            }
+            rest = tail;
+        } else {
+            let piece = rest.trim();
+            if !piece.is_empty() {
+                unmatched.push(piece);
+            }
+            break;
+        }
+    }
+    let extra = (!unmatched.is_empty()).then(|| unmatched.join(", "));
+    (selected, extra)
 }
 
 fn display_permission_label(option: &PermissionOption) -> String {
@@ -1846,22 +2705,408 @@ mod tests {
         );
         assert_eq!(req.records[0]["type"], "extension_ui_request");
         let dialog_id = req.records[0]["id"].as_str().unwrap().to_owned();
-        let pending = session.take_permission(&dialog_id).unwrap();
+        let PendingDialog::Permission { options, .. } = session.take_dialog(&dialog_id).unwrap() else {
+            panic!("expected pending permission dialog");
+        };
         assert_eq!(
-            permission_answer(&pending, Some(ALLOW_LABEL), false),
+            permission_answer(&options, Some(ALLOW_LABEL), false),
             json!({ "outcome": { "outcome": "selected", "optionId": "allow-1" } })
         );
         assert_eq!(
-            permission_answer(&pending, Some("Always allow"), false),
+            permission_answer(&options, Some("Always allow"), false),
             json!({ "outcome": { "outcome": "selected", "optionId": "allow-all" } })
         );
         assert_eq!(
-            permission_answer(&pending, Some(DENY_LABEL), false),
+            permission_answer(&options, Some(DENY_LABEL), false),
             json!({ "outcome": { "outcome": "selected", "optionId": "deny-1" } })
         );
         assert_eq!(
-            permission_answer(&pending, None, true),
+            permission_answer(&options, None, true),
             json!({ "outcome": { "outcome": "cancelled" } })
+        );
+    }
+
+    #[test]
+    fn translates_agy_ask_question_elicitation_and_sorts_naturally() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let mut properties = serde_json::Map::new();
+        for idx in [10, 2, 1] {
+            properties.insert(
+                format!("q{idx}"),
+                json!({
+                    "type": "string",
+                    "title": format!("Question {idx}"),
+                    "oneOf": [
+                        { "const": "1", "title": "First", "description": "First choice" },
+                        { "const": "2", "title": "Second" }
+                    ]
+                }),
+            );
+            properties.insert(
+                format!("q{idx}_other"),
+                json!({
+                    "type": "string",
+                    "title": "Other",
+                    "description": format!("Optional free-form answer to: Question {idx}")
+                }),
+            );
+        }
+        properties.insert(
+            "q3".to_owned(),
+            json!({
+                "type": "array",
+                "title": "Pick fruits",
+                "items": {
+                    "anyOf": [
+                        { "const": "1", "title": "Apple" },
+                        { "const": "2", "title": "Banana" }
+                    ]
+                }
+            }),
+        );
+        properties.insert(
+            "q3_other".to_owned(),
+            json!({
+                "type": "string",
+                "title": "Other",
+                "description": "Optional free-form answer to: Pick fruits"
+            }),
+        );
+
+        let out = server_request(
+            &mut session,
+            RequestId::String("1".to_owned()),
+            "elicitation/create",
+            &json!({
+                "sessionId": "s-1",
+                "toolCallId": "call_1",
+                "mode": "form",
+                "message": "The agent has 4 questions.",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": properties
+                }
+            }),
+        );
+        assert!(out.refuse.is_none());
+        assert!(out.answer.is_none());
+        assert_eq!(out.records.len(), 1);
+        let req = &out.records[0];
+        let dialog_id = req["id"].as_str().unwrap();
+        assert!(dialog_id.starts_with("agy-q"));
+        assert_eq!(req["type"], json!("extension_ui_request"));
+        assert_eq!(req["method"], json!("ask"));
+        assert_eq!(req["title"], json!("The agent has 4 questions."));
+
+        let questions = req["questions"].as_array().unwrap();
+        let ids: Vec<&str> = questions.iter().map(|q| q["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["q1", "q2", "q3", "q10"]);
+        assert_eq!(
+            questions[0],
+            json!({
+                "id": "q1",
+                "kind": "select",
+                "prompt": "Question 1",
+                "options": [
+                    { "label": "First", "description": "First choice" },
+                    { "label": "Second" }
+                ],
+                "multiSelect": false,
+                "freeform": true,
+            })
+        );
+        assert_eq!(questions[2]["multiSelect"], json!(true));
+        assert_eq!(questions[2]["freeform"], json!(true));
+
+        let pending = session.take_dialog(dialog_id).unwrap();
+        assert_eq!(pending.rpc_id(), &RequestId::String("1".to_owned()));
+        assert_eq!(pending.cancelled_answer(), json!({ "action": "cancel" }));
+    }
+
+    #[test]
+    fn decodes_elicitation_options_commas_freeform_and_cancel() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let out = server_request(
+            &mut session,
+            RequestId::String("42".to_owned()),
+            "elicitation/create",
+            &json!({
+                "mode": "form",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "q1": {
+                            "type": "string",
+                            "title": "Pick a color",
+                            "oneOf": [
+                                { "const": "1", "title": "Red" },
+                                { "const": "2", "title": "Blue" }
+                            ]
+                        },
+                        "q1_other": {
+                            "type": "string",
+                            "title": "Other"
+                        },
+                        "q2": {
+                            "type": "array",
+                            "title": "Pick snacks",
+                            "items": {
+                                "anyOf": [
+                                    { "const": "a", "title": "Apples, red" },
+                                    { "const": "b", "title": "Apples" },
+                                    { "const": "c", "title": "Bananas" }
+                                ]
+                            }
+                        },
+                        "q2_other": {
+                            "type": "string",
+                            "title": "Other"
+                        },
+                        "q3": {
+                            "type": "string",
+                            "title": "No other slot",
+                            "oneOf": [
+                                { "const": "x", "title": "Exact" }
+                            ]
+                        }
+                    }
+                }
+            }),
+        );
+        assert_eq!(out.records[0]["title"], json!("Antigravity is asking"));
+        let dialog_id = out.records[0]["id"].as_str().unwrap().to_owned();
+        let PendingDialog::Elicitation { fields, .. } = session.take_dialog(&dialog_id).unwrap() else {
+            panic!("expected pending elicitation dialog");
+        };
+
+        let answer = elicitation_answer(
+            &fields,
+            Some(
+                &json!({
+                    "answers": [
+                        { "id": "q1", "answer": "red" },
+                        { "id": "q2", "answer": "Apples, red, Bananas, Apples, red" },
+                        { "id": "q3", "answer": "custom" }
+                    ]
+                })
+                .to_string(),
+            ),
+            false,
+        );
+        assert_eq!(
+            answer,
+            json!({
+                "action": "accept",
+                "content": {
+                    "q1": "1",
+                    "q2": ["a", "c"],
+                    "q3": "custom"
+                }
+            })
+        );
+
+        let freeform = elicitation_answer(
+            &fields,
+            Some(
+                &json!({
+                    "answers": [
+                        { "id": "q1", "answer": "Purple" },
+                        { "id": "q2", "answer": "Mango, guava" }
+                    ]
+                })
+                .to_string(),
+            ),
+            false,
+        );
+        assert_eq!(
+            freeform,
+            json!({
+                "action": "accept",
+                "content": {
+                    "q1_other": "Purple",
+                    "q2_other": "Mango, guava"
+                }
+            })
+        );
+
+        let mixed = elicitation_answer(
+            &fields,
+            Some(
+                &json!({
+                    "answers": [
+                        { "id": "q2", "answer": "Apples, red, Mango" }
+                    ]
+                })
+                .to_string(),
+            ),
+            false,
+        );
+        assert_eq!(
+            mixed,
+            json!({
+                "action": "accept",
+                "content": {
+                    "q2": ["a"],
+                    "q2_other": "Mango"
+                }
+            })
+        );
+
+        assert_eq!(
+            elicitation_answer(&fields, None, true),
+            json!({ "action": "cancel" })
+        );
+    }
+
+    #[test]
+    fn supports_general_acp_form_elicitation_schema_types() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let out = server_request(
+            &mut session,
+            RequestId::Number(9),
+            "elicitation/create",
+            &json!({
+                "message": "Configure run",
+                "requestedSchema": {
+                    "type": "object",
+                    "required": ["env", "retries"],
+                    "properties": {
+                        "env": {
+                            "type": "string",
+                            "title": "Environment",
+                            "description": "Target environment",
+                            "enum": ["dev", "prod"],
+                            "enumNames": ["Development", "Production"]
+                        },
+                        "confirm": {
+                            "type": "boolean",
+                            "description": "Run immediately?"
+                        },
+                        "name": {
+                            "type": "string",
+                            "title": "Run name",
+                            "description": "Run name",
+                            "default": "smoke"
+                        },
+                        "retries": {
+                            "type": "integer",
+                            "title": "Retries",
+                            "default": 3
+                        },
+                        "ratio": {
+                            "type": "number",
+                            "title": "Ratio",
+                            "default": 0.5
+                        }
+                    }
+                }
+            }),
+        );
+        let req = &out.records[0];
+        let questions = req["questions"].as_array().unwrap();
+        let by_id: HashMap<&str, &Value> = questions
+            .iter()
+            .map(|q| (q["id"].as_str().unwrap(), q))
+            .collect();
+
+        assert_eq!(by_id["env"]["options"], json!([{ "label": "Development" }, { "label": "Production" }]));
+        assert_eq!(by_id["env"]["description"], json!("Target environment"));
+        assert!(by_id["env"].get("optional").is_none());
+
+        assert_eq!(by_id["confirm"]["prompt"], json!("Run immediately?"));
+        assert!(by_id["confirm"].get("description").is_none());
+        assert_eq!(by_id["confirm"]["options"], json!([{ "label": "Yes" }, { "label": "No" }]));
+        assert_eq!(by_id["confirm"]["optional"], json!(true));
+
+        assert_eq!(by_id["name"]["kind"], json!("text"));
+        assert!(by_id["name"].get("description").is_none());
+        assert_eq!(by_id["name"]["prefill"], json!("smoke"));
+        assert_eq!(by_id["name"]["optional"], json!(true));
+
+        assert_eq!(by_id["retries"]["prefill"], json!("3"));
+        assert!(by_id["retries"].get("optional").is_none());
+
+        assert_eq!(by_id["ratio"]["prefill"], json!("0.5"));
+        assert_eq!(by_id["ratio"]["optional"], json!(true));
+
+        let dialog_id = req["id"].as_str().unwrap().to_owned();
+        let PendingDialog::Elicitation { fields, .. } = session.take_dialog(&dialog_id).unwrap() else {
+            panic!("expected pending elicitation dialog");
+        };
+        let answer = elicitation_answer(
+            &fields,
+            Some(
+                &json!({
+                    "answers": [
+                        { "id": "env", "answer": "Production" },
+                        { "id": "confirm", "answer": "Yes" },
+                        { "id": "name", "answer": "nightly" },
+                        { "id": "retries", "answer": "5" },
+                        { "id": "ratio", "answer": "0.25" }
+                    ]
+                })
+                .to_string(),
+            ),
+            false,
+        );
+        assert_eq!(
+            answer,
+            json!({
+                "action": "accept",
+                "content": {
+                    "env": "prod",
+                    "confirm": true,
+                    "name": "nightly",
+                    "retries": 5,
+                    "ratio": 0.25
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_unsupported_elicitation_mode_and_unknown_methods_and_cancels_empty_schema() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let url_req = server_request(
+            &mut session,
+            RequestId::String("u1".to_owned()),
+            "elicitation/create",
+            &json!({ "mode": "url", "url": "https://example.com" }),
+        );
+        assert_eq!(
+            url_req.refuse,
+            Some((
+                RequestId::String("u1".to_owned()),
+                -32602,
+                "unsupported ACP elicitation mode: url".to_owned()
+            ))
+        );
+
+        let unknown = server_request(
+            &mut session,
+            RequestId::Number(12),
+            "fs/write_text_file",
+            &json!({}),
+        );
+        assert_eq!(
+            unknown.refuse,
+            Some((
+                RequestId::Number(12),
+                -32601,
+                "unsupported ACP client method: fs/write_text_file".to_owned()
+            ))
+        );
+
+        let empty = server_request(
+            &mut session,
+            RequestId::String("e1".to_owned()),
+            "elicitation/create",
+            &json!({ "mode": "form", "requestedSchema": { "type": "object", "properties": {} } }),
+        );
+        assert!(empty.records.is_empty());
+        assert_eq!(
+            empty.answer,
+            Some((RequestId::String("e1".to_owned()), json!({ "action": "cancel" })))
         );
     }
 
@@ -1902,6 +3147,229 @@ mod tests {
                 "contextUsed": 1024,
                 "contextSize": 1048576,
             })
+        );
+    }
+
+    #[test]
+    fn accumulates_turn_usage_across_steps_and_turns_without_double_counting() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let _ = session.start_turn("turn 1", &[]);
+
+        // Step 1 of turn 1.
+        let step1 = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 14503,
+                    "size": 1048576,
+                    "_meta": {
+                        "antigravity": {
+                            "turnUsage": {
+                                "inputTokens": 10000,
+                                "outputTokens": 300,
+                                "cachedReadTokens": 15000,
+                                "cachedWriteTokens": 0,
+                                "thoughtTokens": 150,
+                                "totalTokens": 25300
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+        assert_eq!(
+            step1.records,
+            vec![json!({
+                "type": "usage_update",
+                "contextUsed": 14503,
+                "contextSize": 1048576,
+                "inputTokens": 10000,
+                "outputTokens": 300,
+                "cacheReadTokens": 15000,
+                "cacheWriteTokens": 0,
+            })]
+        );
+
+        // Stale lower frame within the same turn must not shrink token totals.
+        let stale = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "_meta": {
+                        "antigravity": {
+                            "turnUsage": {
+                                "inputTokens": 5000,
+                                "outputTokens": 100,
+                                "cachedReadTokens": 10000,
+                                "cachedWriteTokens": 0
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+        assert!(stale.records.is_empty());
+
+        // Turn 1 finishes with higher PromptResponse.usage -> emits final update before agent_settled.
+        let t1_done = session.finish_turn(&json!({
+            "stopReason": "end_turn",
+            "usage": {
+                "inputTokens": 20813,
+                "outputTokens": 671,
+                "cachedReadTokens": 35432,
+                "cachedWriteTokens": 12,
+                "thoughtTokens": 368,
+                "totalTokens": 56928
+            }
+        }));
+        assert_eq!(
+            t1_done.records,
+            vec![
+                json!({
+                    "type": "usage_update",
+                    "contextUsed": 14503,
+                    "contextSize": 1048576,
+                    "inputTokens": 20813,
+                    "outputTokens": 671,
+                    "cacheReadTokens": 35432,
+                    "cacheWriteTokens": 12,
+                }),
+                json!({ "type": "agent_settled" }),
+            ]
+        );
+
+        // Context-only frame after tokens were seen must still carry cumulative token fields.
+        let context_only = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 16000,
+                    "size": 1048576
+                }
+            }),
+        );
+        assert_eq!(
+            context_only.records,
+            vec![json!({
+                "type": "usage_update",
+                "contextUsed": 16000,
+                "contextSize": 1048576,
+                "inputTokens": 20813,
+                "outputTokens": 671,
+                "cacheReadTokens": 35432,
+                "cacheWriteTokens": 12,
+            })]
+        );
+
+        // Turn 2 starts fresh: agy resets turnUsage to lower values, and our meter adds to Turn 1.
+        let _ = session.start_turn("turn 2", &[]);
+        let t2_step = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 18000,
+                    "size": 1048576,
+                    "_meta": {
+                        "antigravity": {
+                            "turnUsage": {
+                                "inputTokens": 2163,
+                                "outputTokens": 100,
+                                "cacheReadTokens": 4000,
+                                "cacheWriteTokens": 5
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+        assert_eq!(
+            t2_step.records,
+            vec![json!({
+                "type": "usage_update",
+                "contextUsed": 18000,
+                "contextSize": 1048576,
+                "inputTokens": 22976,
+                "outputTokens": 771,
+                "cacheReadTokens": 39432,
+                "cacheWriteTokens": 17,
+            })]
+        );
+
+        // Exact same usage in PromptResponse.usage is deduplicated (no redundant usage_update).
+        let t2_done = session.finish_turn(&json!({
+            "stopReason": "end_turn",
+            "usage": {
+                "inputTokens": 2163,
+                "outputTokens": 100,
+                "cachedReadTokens": 4000,
+                "cachedWriteTokens": 5
+            }
+        }));
+        assert_eq!(t2_done.records, vec![json!({ "type": "agent_settled" })]);
+
+        // Turn 3 fails mid-turn; partial tokens are committed and preserved into Turn 4.
+        let _ = session.start_turn("turn 3", &[]);
+        let _ = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "_meta": {
+                        "antigravity": {
+                            "turnUsage": {
+                                "inputTokens": 100,
+                                "outputTokens": 20,
+                                "cachedReadTokens": 300,
+                                "cachedWriteTokens": 1
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+        let t3_fail = session.fail_turn("network drop");
+        assert_eq!(t3_fail.records, vec![json!({ "type": "agent_failed", "error": "network drop" })]);
+
+        let _ = session.start_turn("turn 4", &[]);
+        let t4_step = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "_meta": {
+                        "antigravity": {
+                            "turnUsage": {
+                                "inputTokens": 50,
+                                "outputTokens": 10,
+                                "cachedReadTokens": 70,
+                                "cachedWriteTokens": 2
+                            }
+                        }
+                    }
+                }
+            }),
+        );
+        assert_eq!(
+            t4_step.records,
+            vec![json!({
+                "type": "usage_update",
+                "contextUsed": 18000,
+                "contextSize": 1048576,
+                "inputTokens": 23126,
+                "outputTokens": 801,
+                "cacheReadTokens": 39802,
+                "cacheWriteTokens": 20,
+            })]
         );
     }
 
@@ -2132,16 +3600,25 @@ mod tests {
             }),
         );
         assert!(end.image_reads.is_empty(), "inline images do not trigger disk hydration");
-        assert_eq!(end.records[0]["type"], "tool_execution_end");
+        assert_eq!(end.records.len(), 2);
+        assert_eq!(end.records[0]["type"], "tool_execution_update");
         assert_eq!(
-            end.records[0]["result"]["details"]["images"],
+            end.records[0]["details"]["images"],
+            json!([
+                { "data": "AAEC", "mimeType": "image/png" },
+                { "data": "AQID", "mimeType": "image/webp" },
+            ])
+        );
+        assert_eq!(end.records[1]["type"], "tool_execution_end");
+        assert_eq!(
+            end.records[1]["result"]["details"]["images"],
             json!([
                 { "data": "AAEC", "mimeType": "image/png" },
                 { "data": "AQID", "mimeType": "image/webp" },
             ])
         );
         assert_eq!(
-            end.records[0]["result"]["content"][0]["text"],
+            end.records[1]["result"]["content"][0]["text"],
             json!("Read screenshot")
         );
     }
@@ -2321,6 +3798,367 @@ mod tests {
             out.records
                 .iter()
                 .any(|r| r["type"] == "tool_execution_start" && r["toolCallId"] == "tc-utf8")
+        );
+    }
+
+    #[test]
+    fn finish_turn_and_fail_turn_cancel_abandoned_dialogs_and_emit_agent_aborted() {
+        // Case 1: stopReason == "cancelled" with both permission and elicitation pending.
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        session.turn_active = true;
+        let perm = server_request(
+            &mut session,
+            RequestId::Number(1),
+            "session/request_permission",
+            &json!({
+                "options": [{ "optionId": "allow-1", "name": "Allow once", "kind": "allow_once" }]
+            }),
+        );
+        let elicit = server_request(
+            &mut session,
+            RequestId::String("e1".to_owned()),
+            "elicitation/create",
+            &json!({
+                "mode": "form",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": { "q1": { "type": "string", "title": "Name" } }
+                }
+            }),
+        );
+        let perm_id = perm.records[0]["id"].as_str().unwrap();
+        let elicit_id = elicit.records[0]["id"].as_str().unwrap();
+
+        let out = session.finish_turn(&json!({ "stopReason": "cancelled" }));
+        assert_eq!(out.abandoned.len(), 2);
+        assert_eq!(
+            out.records,
+            vec![
+                json!({ "type": "extension_ui_response", "id": perm_id, "cancelled": true }),
+                json!({ "type": "extension_ui_response", "id": elicit_id, "cancelled": true }),
+                json!({ "type": "agent_aborted" }),
+            ]
+        );
+        assert_eq!(out.abandoned[0].cancelled_answer(), cancelled_permission_answer());
+        assert_eq!(out.abandoned[1].cancelled_answer(), cancelled_elicitation_answer());
+
+        // Case 2: self.aborted == true even if stopReason is "end_turn".
+        let mut aborted_session = Session::new(AGY_DEFAULT.to_owned());
+        aborted_session.turn_active = true;
+        aborted_session.aborted = true;
+        let elicit2 = server_request(
+            &mut aborted_session,
+            RequestId::String("e2".to_owned()),
+            "elicitation/create",
+            &json!({
+                "mode": "form",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": { "q1": { "type": "string", "title": "Name" } }
+                }
+            }),
+        );
+        let elicit2_id = elicit2.records[0]["id"].as_str().unwrap();
+        let aborted_out = aborted_session.finish_turn(&json!({ "stopReason": "end_turn" }));
+        assert_eq!(
+            aborted_out.records,
+            vec![
+                json!({ "type": "extension_ui_response", "id": elicit2_id, "cancelled": true }),
+                json!({ "type": "agent_aborted" }),
+            ]
+        );
+
+        // Case 3: fail_turn also emits extension_ui_response alongside agent_failed.
+        let mut failing_session = Session::new(AGY_DEFAULT.to_owned());
+        failing_session.turn_active = true;
+        let perm2 = server_request(
+            &mut failing_session,
+            RequestId::Number(2),
+            "session/request_permission",
+            &json!({
+                "options": [{ "optionId": "allow-1", "name": "Allow once", "kind": "allow_once" }]
+            }),
+        );
+        let perm2_id = perm2.records[0]["id"].as_str().unwrap();
+        let failed_out = failing_session.fail_turn("stream broke");
+        assert_eq!(failed_out.abandoned.len(), 1);
+        assert_eq!(
+            failed_out.records,
+            vec![
+                json!({ "type": "extension_ui_response", "id": perm2_id, "cancelled": true }),
+                json!({ "type": "agent_failed", "error": "stream broke" }),
+            ]
+        );
+    }
+
+    #[test]
+    fn distinguishes_non_normal_stop_reasons() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+
+        let max_tokens = session.finish_turn(&json!({ "stopReason": "max_tokens" }));
+        assert_eq!(
+            max_tokens.records,
+            vec![
+                json!({
+                    "type": "notice",
+                    "text": "Antigravity stopped because the output reached the token limit.",
+                }),
+                json!({ "type": "agent_settled" }),
+            ]
+        );
+
+        let max_requests = session.finish_turn(&json!({ "stopReason": "max_turn_requests" }));
+        assert_eq!(
+            max_requests.records,
+            vec![
+                json!({
+                    "type": "notice",
+                    "text": "Antigravity stopped because the turn reached its request limit.",
+                }),
+                json!({ "type": "agent_settled" }),
+            ]
+        );
+
+        let refusal = session.finish_turn(&json!({ "stopReason": "refusal" }));
+        assert_eq!(
+            refusal.records,
+            vec![json!({
+                "type": "agent_failed",
+                "error": "Antigravity refused to complete this turn",
+            })]
+        );
+
+        let unknown = session.finish_turn(&json!({ "stopReason": "content_filter" }));
+        assert_eq!(
+            unknown.records,
+            vec![
+                json!({
+                    "type": "notice",
+                    "text": "Antigravity ended the turn (content_filter).",
+                }),
+                json!({ "type": "agent_settled" }),
+            ]
+        );
+
+        let complete_notif = notification(&mut session, "elicitation/complete", &json!({}));
+        assert!(complete_notif.records.is_empty());
+    }
+
+    #[test]
+    fn multi_select_allows_whitespace_before_comma() {
+        let options = vec![
+            ElicitationOption {
+                const_value: "1".to_owned(),
+                label: "Red".to_owned(),
+                description: None,
+            },
+            ElicitationOption {
+                const_value: "2".to_owned(),
+                label: "Blue".to_owned(),
+                description: None,
+            },
+        ];
+        assert_eq!(
+            parse_multi_select_answer("Red , Blue", &options),
+            (vec!["1".to_owned(), "2".to_owned()], None)
+        );
+    }
+
+    #[test]
+    fn translates_session_info_update_and_deduplicates_title() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        assert!(session.state_value().get("sessionName").is_none());
+
+        let first = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "session_info_update",
+                    "title": "  Create and edit hello.txt  "
+                }
+            }),
+        );
+        assert_eq!(first.records.len(), 1);
+        assert_eq!(first.records[0]["type"], json!("response"));
+        assert_eq!(first.records[0]["command"], json!("get_state"));
+        assert_eq!(
+            first.records[0]["data"]["sessionName"],
+            json!("Create and edit hello.txt")
+        );
+
+        let repeat = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "session_info_update",
+                    "title": "Create and edit hello.txt"
+                }
+            }),
+        );
+        assert!(repeat.records.is_empty());
+
+        let blank = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "session_info_update",
+                    "title": "   "
+                }
+            }),
+        );
+        assert!(blank.records.is_empty());
+    }
+
+    #[test]
+    fn emits_tool_execution_update_for_late_raw_input_diff_and_terminal() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let start = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-edit-diff",
+                    "kind": "edit",
+                    "title": "Edit hello.txt",
+                    "status": "pending"
+                }
+            }),
+        );
+        assert_eq!(start.records[0]["type"], json!("tool_execution_start"));
+        assert_eq!(start.records[0]["toolName"], json!("edit"));
+        assert_eq!(start.records[0]["args"], json!({}));
+
+        let end = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-edit-diff",
+                    "status": "completed",
+                    "content": [
+                        {
+                            "type": "diff",
+                            "path": "/repo/hello.txt",
+                            "oldText": "hi",
+                            "newText": "hello"
+                        },
+                        {
+                            "type": "terminal",
+                            "terminalId": "term-7"
+                        }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(end.records.len(), 2);
+        assert_eq!(
+            end.records[0],
+            json!({
+                "type": "tool_execution_update",
+                "toolCallId": "tc-edit-diff",
+                "args": {
+                    "path": "/repo/hello.txt",
+                    "oldText": "hi",
+                    "newText": "hello"
+                }
+            })
+        );
+        assert_eq!(end.records[1]["type"], json!("tool_execution_end"));
+        assert_eq!(
+            end.records[1]["result"]["content"][0]["text"],
+            json!("modified /repo/hello.txt\nterminal term-7")
+        );
+
+        let write_diff = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-write-diff",
+                    "name": "write_file",
+                    "status": "completed",
+                    "content": [
+                        {
+                            "type": "diff",
+                            "path": "/repo/new.txt",
+                            "newText": "brand new"
+                        }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(write_diff.records[0]["toolName"], json!("write"));
+        assert_eq!(
+            write_diff.records[0]["args"],
+            json!({
+                "path": "/repo/new.txt",
+                "content": "brand new"
+            })
+        );
+    }
+
+    #[test]
+    fn preserves_image_resource_and_resource_link_blocks_in_agent_message_chunk() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let _ = session.start_turn("Show assets", &[]);
+
+        let out = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": [
+                        { "type": "resource", "resource": { "text": "Inline notes\n" } },
+                        { "type": "resource_link", "name": "Spec", "uri": "file:///repo/spec.md" },
+                        { "type": "image", "data": "AAEC", "mimeType": "image/png" }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(
+            out.records[0]["assistantMessageEvent"]["delta"],
+            json!("Inline notes\n[Spec](file:///repo/spec.md)")
+        );
+
+        let settled = session.finish_turn(&json!({ "stopReason": "end_turn" }));
+        assert_eq!(
+            settled.records[0],
+            json!({
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "text", "text": "Inline notes\n[Spec](file:///repo/spec.md)" },
+                        { "type": "image", "data": "AAEC", "mimeType": "image/png" }
+                    ]
+                }
+            })
+        );
+
+        // Image-only chunk emits no text_delta but still flushes an image block.
+        let _ = session.start_turn("Image only", &[]);
+        let img_only = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "image", "data": "AQID", "mimeType": "image/webp" }
+                }
+            }),
+        );
+        assert!(img_only.records.is_empty());
+        let img_settled = session.finish_turn(&json!({ "stopReason": "end_turn" }));
+        assert_eq!(
+            img_settled.records[0]["message"]["content"],
+            json!([{ "type": "image", "data": "AQID", "mimeType": "image/webp" }])
         );
     }
 }

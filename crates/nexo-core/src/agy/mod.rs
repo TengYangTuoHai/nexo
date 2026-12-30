@@ -37,7 +37,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use translate::{LocalImageRead, QueueKind, RequestId, Session};
+use translate::{LocalImageRead, PendingDialog, QueueKind, RequestId, Session};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(90);
@@ -159,6 +159,7 @@ impl RpcClient {
 /// One live `agy acp --stdio` session backing a single daemon thread.
 pub struct AgySession {
     epoch: String,
+    cwd: PathBuf,
     rpc: Arc<RpcClient>,
     state: Arc<Mutex<Session>>,
     records: RecordSink,
@@ -227,7 +228,11 @@ impl AgySession {
             "initialize",
             json!({
                 "protocolVersion": 1,
-                "clientCapabilities": {},
+                "clientCapabilities": {
+                    "elicitation": {
+                        "form": {}
+                    }
+                },
                 "clientInfo": {
                     "name": "nexo-nsh",
                     "version": env!("CARGO_PKG_VERSION"),
@@ -311,6 +316,7 @@ impl AgySession {
 
         let session = AgySession {
             epoch,
+            cwd: config.cwd.clone(),
             rpc,
             state,
             records,
@@ -381,7 +387,7 @@ impl AgySession {
             "set_work_mode" => self.set_work_mode(
                 record.get("mode").and_then(Value::as_str).unwrap_or(""),
             ),
-            "extension_ui_response" => self.answer_permission(record),
+            "extension_ui_response" => self.answer_dialog(record),
             "clear_queue" => {
                 let queue = self.state.lock().expect("agy state").clear_queue();
                 self.emit(queue);
@@ -391,7 +397,8 @@ impl AgySession {
                 "success": false,
                 "error": "Antigravity does not replay a session's transcript; this daemon's store is the transcript",
             })),
-            "fork_session" | "new_session" | "switch_session" => Ok(json!({
+            "fork_session" => self.fork_session(record.get("atSeq").and_then(Value::as_u64)),
+            "new_session" | "switch_session" => Ok(json!({
                 "success": false,
                 "error": "Antigravity keeps one conversation per thread",
             })),
@@ -473,17 +480,69 @@ impl AgySession {
                 return Ok(json!({ "success": true, "aborted": false }));
             }
             state.aborted = true;
-            (state.session_id.clone(), state.drain_permissions())
+            (state.session_id.clone(), state.drain_dialogs())
         };
-        for pending in abandoned {
+        for (dialog_id, pending) in abandoned {
             let _ = self
                 .rpc
-                .respond(&pending.rpc_id, translate::cancelled_permission_answer());
+                .respond(pending.rpc_id(), pending.cancelled_answer());
+            self.emit(json!({
+                "type": "extension_ui_response",
+                "id": dialog_id,
+                "cancelled": true,
+            }));
         }
         let _ = self
             .rpc
             .notify("session/cancel", json!({ "sessionId": session_id }));
         Ok(json!({ "success": true, "aborted": true }))
+    }
+
+    fn fork_session(&self, at_seq: Option<u64>) -> Result<Value, BridgeError> {
+        if at_seq.is_some() {
+            return Ok(json!({
+                "success": false,
+                "error": "Antigravity forks only from the latest turn",
+            }));
+        }
+        let session_id = self.state.lock().expect("agy state").session_id.clone();
+        if session_id.is_empty() {
+            return Ok(json!({
+                "success": false,
+                "error": "Antigravity has no active session to fork",
+            }));
+        }
+        let result = match self.rpc.request(
+            "session/fork",
+            json!({
+                "sessionId": session_id,
+                "cwd": self.cwd.to_string_lossy(),
+            }),
+            START_TIMEOUT,
+        ) {
+            Ok(value) => value,
+            Err(err) => return Ok(json!({ "success": false, "error": err })),
+        };
+        let Some(forked_id) = result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        else {
+            return Ok(json!({
+                "success": false,
+                "error": "Antigravity forked no session",
+            }));
+        };
+        let _ = self.rpc.request(
+            "session/close",
+            json!({ "sessionId": forked_id }),
+            CLOSE_TIMEOUT,
+        );
+        Ok(json!({
+            "success": true,
+            "data": { "sessionId": forked_id },
+        }))
     }
 
     fn set_model(&self, model_id: &str) -> Result<Value, BridgeError> {
@@ -607,27 +666,36 @@ impl AgySession {
         }
     }
 
-    fn answer_permission(&self, record: &Value) -> Result<Value, BridgeError> {
+    fn answer_dialog(&self, record: &Value) -> Result<Value, BridgeError> {
         let dialog_id = record.get("id").and_then(Value::as_str).unwrap_or("");
         let cancelled = record
             .get("cancelled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let label = record.get("value").and_then(Value::as_str);
+        let value = record.get("value").and_then(Value::as_str);
         let pending = self
             .state
             .lock()
             .expect("agy state")
-            .take_permission(dialog_id);
+            .take_dialog(dialog_id);
         let Some(pending) = pending else {
             return Ok(json!({
                 "success": false,
-                "error": "that permission request has already been answered or cancelled",
+                "error": "that dialog request has already been answered or cancelled",
             }));
         };
-        let answer = translate::permission_answer(&pending, label, cancelled);
+        let (rpc_id, answer) = match pending {
+            PendingDialog::Permission { rpc_id, options } => (
+                rpc_id,
+                translate::permission_answer(&options, value, cancelled),
+            ),
+            PendingDialog::Elicitation { rpc_id, fields } => (
+                rpc_id,
+                translate::elicitation_answer(&fields, value, cancelled),
+            ),
+        };
         self.rpc
-            .respond(&pending.rpc_id, answer)
+            .respond(&rpc_id, answer)
             .map_err(BridgeError::Gone)?;
         Ok(json!({ "success": true }))
     }
@@ -675,12 +743,12 @@ impl Transport for AgySession {
         let (session_id, abandoned) = {
             let mut state = self.state.lock().expect("agy state");
             state.closed = true;
-            (state.session_id.clone(), state.drain_permissions())
+            (state.session_id.clone(), state.drain_dialogs())
         };
-        for pending in abandoned {
+        for (_, pending) in abandoned {
             let _ = self
                 .rpc
-                .respond(&pending.rpc_id, translate::cancelled_permission_answer());
+                .respond(pending.rpc_id(), pending.cancelled_answer());
         }
         let _ = self.jobs.send(TurnJob::Stop);
         if !session_id.is_empty() {
@@ -803,7 +871,11 @@ pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
             "initialize",
             json!({
                 "protocolVersion": 1,
-                "clientCapabilities": {},
+                "clientCapabilities": {
+                    "elicitation": {
+                        "form": {}
+                    }
+                },
                 "clientInfo": {
                     "name": "nexo-nsh",
                     "version": env!("CARGO_PKG_VERSION"),
@@ -903,7 +975,7 @@ fn run_turn(
             records(record);
         }
         for pending in translated.abandoned {
-            let _ = rpc.respond(&pending.rpc_id, translate::cancelled_permission_answer());
+            let _ = rpc.respond(pending.rpc_id(), pending.cancelled_answer());
         }
         let next = {
             let mut session = state.lock().expect("agy state");
@@ -1001,8 +1073,8 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
                         if let Some((reply_id, answer)) = translated.answer {
                             let _ = rpc.respond(&reply_id, answer);
                         }
-                        if let Some((reply_id, message)) = translated.refuse {
-                            let _ = rpc.respond_error(&reply_id, -32601, &message);
+                        if let Some((reply_id, code, message)) = translated.refuse {
+                            let _ = rpc.respond_error(&reply_id, code, &message);
                         }
                     }
                     _ => {}
@@ -1013,10 +1085,10 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
             let abandoned = {
                 let mut session = state.lock().expect("agy state");
                 session.closed = true;
-                session.drain_permissions()
+                session.drain_dialogs()
             };
-            for pending in abandoned {
-                let _ = rpc.respond(&pending.rpc_id, translate::cancelled_permission_answer());
+            for (_, pending) in abandoned {
+                let _ = rpc.respond(pending.rpc_id(), pending.cancelled_answer());
             }
             if !was_closed {
                 records(json!({

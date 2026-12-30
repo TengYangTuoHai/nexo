@@ -2875,3 +2875,101 @@ fn stale_ui_response_for_another_dialog_id_does_not_clear_active_dialog() {
     assert!(!cleared.is_empty());
     assert!(projector.thread(T1).expect("thread").runtime.dialog.is_none());
 }
+
+#[test]
+fn tool_execution_update_refines_call_name_arguments_and_draft_block() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({ "type": "agent_start" }));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_start",
+            "toolCallId": "c-upd",
+            "toolName": "tool",
+            "args": {}
+        }),
+    );
+
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "c-upd",
+            "toolName": "edit",
+            "args": { "path": "/repo/a.rs", "oldText": "a", "newText": "b" }
+        }),
+    );
+    assert!(events.iter().any(|ev| matches!(ev, EventBody::CallUpsert { .. })));
+    assert!(events.iter().any(|ev| matches!(ev, EventBody::MessageUpsert { .. })));
+
+    let state = projector.thread(T1).expect("thread");
+    let call = state.calls.iter().find(|c| c.id == "c-upd").expect("call");
+    assert_eq!(call.name, "edit");
+    assert_eq!(
+        call.arguments,
+        Some(json!({ "path": "/repo/a.rs", "oldText": "a", "newText": "b" }))
+    );
+
+    let draft_blocks = state
+        .live
+        .draft
+        .as_ref()
+        .expect("draft")
+        .content
+        .blocks()
+        .expect("blocks");
+    assert!(draft_blocks.iter().any(|block| matches!(
+        block,
+        ContentBlock::ToolCall { id, name, arguments }
+            if id == "c-upd"
+                && name == "edit"
+                && arguments == &json!({ "path": "/repo/a.rs", "oldText": "a", "newText": "b" })
+    )));
+
+    // Identical update produces no redundant events.
+    let noop = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "c-upd",
+            "toolName": "edit",
+            "args": { "path": "/repo/a.rs", "oldText": "a", "newText": "b" }
+        }),
+    );
+    assert!(noop.is_empty());
+}
+
+#[test]
+fn image_only_assistant_message_end_is_preserved() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({ "type": "agent_start" }));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    { "type": "image", "data": "AAEC", "mimeType": "image/png" }
+                ]
+            }
+        }),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), 1);
+    let blocks = state.messages[0].content.blocks().expect("blocks");
+    assert_eq!(
+        blocks,
+        &vec![ContentBlock::Image {
+            data: "AAEC".to_owned(),
+            mime_type: "image/png".to_owned(),
+        }]
+    );
+}

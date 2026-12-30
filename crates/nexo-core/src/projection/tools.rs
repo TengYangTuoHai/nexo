@@ -7,8 +7,8 @@ use super::{
 };
 use nexo_proto::entities::{
     AgentKind, AskOption, AskQuestion, AskQuestionKind, Call, CallState, ContentBlock, Dialog,
-    DialogKind, Job, JobStatus, QueuedPrompt, RunStatus, RuntimeState, ThreadStatus, TodoItem,
-    TodoList, TodoStatus, Usage,
+    DialogKind, Job, JobStatus, MessageContent, QueuedPrompt, RunStatus, RuntimeState,
+    ThreadStatus, TodoItem, TodoList, TodoStatus, Usage,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -372,8 +372,33 @@ pub(super) fn apply_tool_update(state: &mut ThreadState, record: &Value) -> Vec<
     let Some(mut call) = find_call(state, call_id) else {
         return Vec::new();
     };
-    if let Some(details) = record.get("details").filter(|details| !details.is_null()) {
+    let mut changed = false;
+    let mut header_changed = false;
+    if let Some(name) = record
+        .get("toolName")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        && call.name != name
+    {
+        call.name = name.to_owned();
+        changed = true;
+        header_changed = true;
+    }
+    if let Some(args) = record.get("args").filter(|args| !args.is_null())
+        && call.arguments.as_ref() != Some(args)
+    {
+        call.arguments = Some(args.clone());
+        changed = true;
+        header_changed = true;
+    }
+    if let Some(details) = record.get("details").filter(|details| !details.is_null())
+        && call.details.as_ref() != Some(details)
+    {
         call.details = Some(details.clone());
+        changed = true;
+    }
+    if !changed {
+        return Vec::new();
     }
     call.through_seq = Seq::ZERO;
     upsert_call(state, &call);
@@ -382,7 +407,32 @@ pub(super) fn apply_tool_update(state: &mut ThreadState, record: &Value) -> Vec<
             *live = call.clone();
         }
     }
-    vec![EventBody::CallUpsert { call }]
+    let mut events = vec![EventBody::CallUpsert { call: call.clone() }];
+    if header_changed
+        && let Some(draft) = state.live.draft.as_mut()
+        && let MessageContent::Blocks(blocks) = &mut draft.content
+    {
+        let mut draft_changed = false;
+        for block in blocks.iter_mut() {
+            if let ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            } = block
+                && id == call_id
+            {
+                *name = call.name.clone();
+                *arguments = call.arguments.clone().unwrap_or(Value::Null);
+                draft_changed = true;
+            }
+        }
+        if draft_changed {
+            events.push(EventBody::MessageUpsert {
+                message: draft.clone(),
+            });
+        }
+    }
+    events
 }
 
 /// Records how a call ended. The answer belongs to the live row while the run is

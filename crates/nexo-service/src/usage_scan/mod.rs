@@ -11,8 +11,8 @@
 //! Pi-shaped JSONL, Claude Code writes `~/.claude/projects/**/*.jsonl`, Codex
 //! writes `$CODEX_HOME/sessions/**/rollout-*.jsonl` (plus `archived_sessions`),
 //! and DeepSeek Harness writes zstd-compressed `session.v4.jsonl.zstd` under
-//! `~/.dsh/sessions`. Antigravity reports context only and keeps no token
-//! buckets anywhere, so it contributes nothing — the same as before.
+//! `~/.dsh/sessions`. Antigravity reports live token usage over ACP but keeps
+//! no scannable local transcript files, so it has no history to scan.
 //!
 //! The scan is authoritative for history and the live table is authoritative for
 //! the present. `usage.list` merges both and de-duplicates by

@@ -415,3 +415,308 @@ fn queued_follow_up_and_steer_emit_queue_updates_while_turn_is_running() {
 
     session.join();
 }
+
+#[test]
+fn answers_elicitation_ask_questions_with_options_and_freeform() {
+    let scratch = Scratch::new("agy-elicit-accept");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 7).expect("start");
+
+    let prompt_ans = session
+        .request(
+            json!({ "type": "prompt", "message": "ask question please" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    assert_eq!(prompt_ans["success"], json!(true));
+
+    let asked = until(&records, |r| r["type"] == json!("extension_ui_request"));
+    let req = asked
+        .iter()
+        .find(|r| r["type"] == json!("extension_ui_request"))
+        .expect("ask dialog request");
+    assert_eq!(req["method"], json!("ask"));
+    assert_eq!(req["title"], json!("The agent has 2 questions."));
+    let questions = req["questions"].as_array().expect("questions");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0]["id"], json!("q1"));
+    assert_eq!(questions[0]["freeform"], json!(true));
+    assert_eq!(questions[1]["id"], json!("q2"));
+    assert_eq!(questions[1]["multiSelect"], json!(true));
+    assert_eq!(questions[1]["freeform"], json!(true));
+
+    let dialog_id = req["id"].as_str().expect("dialog id").to_owned();
+    let answer = session
+        .request(
+            json!({
+                "type": "extension_ui_response",
+                "id": dialog_id,
+                "value": json!({
+                    "answers": [
+                        { "id": "q1", "answer": "Purple" },
+                        { "id": "q2", "answer": "Apple, Banana" },
+                    ]
+                }).to_string(),
+                "cancelled": false,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("answer elicitation");
+    assert_eq!(answer["success"], json!(true));
+
+    let settled = until(&records, |r| r["type"] == json!("agent_settled"));
+    let expected = format!(
+        "elicitation:{}",
+        json!({
+            "action": "accept",
+            "content": {
+                "q1_other": "Purple",
+                "q2": ["1", "2"],
+            }
+        })
+    );
+    assert!(
+        settled.iter().any(|r| {
+            r["type"] == json!("message_update")
+                && r["assistantMessageEvent"]["delta"].as_str() == Some(expected.as_str())
+        }),
+        "expected `{expected}` in {settled:?}"
+    );
+
+    session.join();
+}
+
+#[test]
+fn cancels_elicitation_ask_questions() {
+    let scratch = Scratch::new("agy-elicit-cancel");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 8).expect("start");
+
+    let prompt_ans = session
+        .request(
+            json!({ "type": "prompt", "message": "ask question please" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    assert_eq!(prompt_ans["success"], json!(true));
+
+    let asked = until(&records, |r| r["type"] == json!("extension_ui_request"));
+    let req = asked
+        .iter()
+        .find(|r| r["type"] == json!("extension_ui_request"))
+        .expect("ask dialog request");
+    assert_eq!(req["method"], json!("ask"));
+    let dialog_id = req["id"].as_str().expect("dialog id").to_owned();
+
+    let answer = session
+        .request(
+            json!({
+                "type": "extension_ui_response",
+                "id": dialog_id,
+                "cancelled": true,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("cancel elicitation");
+    assert_eq!(answer["success"], json!(true));
+
+    let settled = until(&records, |r| r["type"] == json!("agent_settled"));
+    assert!(
+        settled.iter().any(|r| {
+            r["type"] == json!("message_update")
+                && r["assistantMessageEvent"]["delta"] == json!("elicitation:{\"action\":\"cancel\"}")
+        }),
+        "expected cancelled elicitation reply in {settled:?}"
+    );
+
+    session.join();
+}
+
+#[test]
+fn abort_cancels_pending_elicitation_and_emits_agent_aborted() {
+    let scratch = Scratch::new("agy-abort-elicit");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 9).expect("start");
+
+    let prompt_ans = session
+        .request(
+            json!({ "type": "prompt", "message": "ask question please" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    assert_eq!(prompt_ans["success"], json!(true));
+
+    let asked = until(&records, |r| r["type"] == json!("extension_ui_request"));
+    let req = asked
+        .iter()
+        .find(|r| r["type"] == json!("extension_ui_request"))
+        .expect("ask dialog request");
+    let dialog_id = req["id"].as_str().expect("dialog id").to_owned();
+
+    let abort_ans = session
+        .request(json!({ "type": "abort" }), Duration::from_secs(5))
+        .expect("abort");
+    assert_eq!(abort_ans["success"], json!(true));
+    assert_eq!(abort_ans["aborted"], json!(true));
+
+    let seen = until(&records, |r| {
+        r["type"] == json!("agent_aborted") || r["type"] == json!("agent_failed")
+    });
+    assert!(
+        seen.iter().any(|r| {
+            r["type"] == json!("extension_ui_response")
+                && r["id"] == json!(dialog_id)
+                && r["cancelled"] == json!(true)
+        }),
+        "expected extension_ui_response cancelling {dialog_id} in {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|r| r["type"] == json!("agent_aborted")),
+        "expected agent_aborted in {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|r| r["type"] == json!("agent_failed")),
+        "abort must not emit agent_failed: {seen:?}"
+    );
+
+    session.join();
+}
+
+#[test]
+fn reports_abnormal_stop_reasons() {
+    let scratch = Scratch::new("agy-stop-reasons");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 10).expect("start");
+
+    let _ = session
+        .request(
+            json!({ "type": "prompt", "message": "hit max tokens" }),
+            Duration::from_secs(5),
+        )
+        .expect("max tokens prompt");
+    let max_seen = until(&records, |r| r["type"] == json!("agent_settled"));
+    assert!(max_seen.iter().any(|r| {
+        r["type"] == json!("notice")
+            && r["text"] == json!("Antigravity stopped because the output reached the token limit.")
+    }));
+
+    let _ = session
+        .request(
+            json!({ "type": "prompt", "message": "refuse turn" }),
+            Duration::from_secs(5),
+        )
+        .expect("refuse prompt");
+    let refuse_seen = until(&records, |r| r["type"] == json!("agent_failed"));
+    assert!(refuse_seen.iter().any(|r| {
+        r["type"] == json!("agent_failed")
+            && r["error"] == json!("Antigravity refused to complete this turn")
+    }));
+
+    session.join();
+}
+
+#[test]
+fn accumulates_per_turn_usage_into_cumulative_session_usage_updates() {
+    let scratch = Scratch::new("agy-usage-turns");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 11).expect("start");
+    let _ = until(&records, |r| r["type"] == json!("usage_update"));
+
+    let _ = session
+        .request(
+            json!({ "type": "prompt", "message": "count tokens 1" }),
+            Duration::from_secs(5),
+        )
+        .expect("turn 1");
+    let t1_seen = until(&records, |r| r["type"] == json!("agent_settled"));
+    let t1_usage = t1_seen
+        .iter()
+        .rev()
+        .find(|r| r["type"] == json!("usage_update"))
+        .expect("turn 1 usage");
+    assert_eq!(
+        t1_usage,
+        &json!({
+            "type": "usage_update",
+            "contextUsed": 950,
+            "contextSize": 1048576,
+            "inputTokens": 250,
+            "outputTokens": 45,
+            "cacheReadTokens": 700,
+            "cacheWriteTokens": 5,
+        })
+    );
+
+    let _ = session
+        .request(
+            json!({ "type": "prompt", "message": "count tokens 2" }),
+            Duration::from_secs(5),
+        )
+        .expect("turn 2");
+    let t2_seen = until(&records, |r| r["type"] == json!("agent_settled"));
+    let t2_usages: Vec<&Value> = t2_seen
+        .iter()
+        .filter(|r| r["type"] == json!("usage_update"))
+        .collect();
+    // Turn 2's PromptResponse.usage matches its notification, so only one update is emitted.
+    assert_eq!(t2_usages.len(), 1, "expected deduplicated turn 2 usage: {t2_usages:?}");
+    assert_eq!(
+        t2_usages[0],
+        &json!({
+            "type": "usage_update",
+            "contextUsed": 1100,
+            "contextSize": 1048576,
+            "inputTokens": 300,
+            "outputTokens": 55,
+            "cacheReadTokens": 850,
+            "cacheWriteTokens": 7,
+        })
+    );
+
+    session.join();
+}
+
+#[test]
+fn emits_session_name_and_forks_session_over_acp() {
+    let scratch = Scratch::new("agy-info-fork");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 12).expect("start");
+
+    let _ = session
+        .request(
+            json!({ "type": "prompt", "message": "Hello world" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    let seen = until(&records, |r| r["type"] == json!("agent_settled"));
+    assert!(
+        seen.iter().any(|r| {
+            r["type"] == json!("response")
+                && r["command"] == json!("get_state")
+                && r["data"]["sessionName"] == json!("Session for Hello world")
+        }),
+        "expected get_state response with sessionName in {seen:?}"
+    );
+
+    let refused = session
+        .request(
+            json!({ "type": "fork_session", "atSeq": 3 }),
+            Duration::from_secs(5),
+        )
+        .expect("fork atSeq");
+    assert_eq!(refused["success"], json!(false));
+
+    let forked = session
+        .request(json!({ "type": "fork_session" }), Duration::from_secs(5))
+        .expect("fork_session");
+    assert_eq!(forked["success"], json!(true));
+    let forked_id = forked["data"]["sessionId"]
+        .as_str()
+        .expect("forked sessionId")
+        .to_owned();
+    assert_eq!(forked_id, "fake-agy-session-fork-1");
+
+    session.join();
+
+    let (resumed, _resumed_records) =
+        AgySession::start(&fake(&scratch, Some(forked_id.clone())), 13).expect("resume fork");
+    let state = resumed
+        .request(json!({ "type": "get_state" }), Duration::from_secs(5))
+        .expect("get_state resumed");
+    assert_eq!(state["data"]["sessionId"], json!(forked_id));
+    resumed.join();
+}

@@ -134,8 +134,9 @@ replaces the meter. The baselines are separate from the displayed meter so a buc
 one host leaves out of one report does not rebase the next report, and a lower
 number after a session reset starts a new baseline rather than a negative record.
 Pi, omp and ei sum their per-response `message_end.usage` in the projector; Claude
-Code, Codex and DeepSeek Harness report cumulative `usage_update`s themselves.
-Antigravity reports context but no token buckets, so it adds no token rows.
+Code, Codex and DeepSeek Harness report cumulative `usage_update`s themselves;
+Antigravity reports per-turn token usage over ACP, which its transport accumulates
+per session into cumulative `usage_update` records.
 Hydration also restores the meter: without it a restarted daemon would start a Pi
 thread's cumulative sum again. The agent and project label are joined at read time
 from the thread (a project rename follows); the model is the row's own snapshot
@@ -156,7 +157,7 @@ records attribute to the Nexo thread owning the session, or to a synthetic
 project named after the session when Nexo never ran that turn — the spend
 happened either way. A `(size, mtime)` cache in the state directory keeps
 repeat scans cheap; files that have not grown are not re-parsed. Antigravity
-keeps no token buckets anywhere, so it has no history to scan.
+keeps no scannable local transcript files, so it has no history to scan.
 
 ## Verification
 

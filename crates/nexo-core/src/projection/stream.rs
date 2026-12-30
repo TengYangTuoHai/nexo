@@ -366,10 +366,18 @@ pub(super) fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: 
             // agents whose message_end adds to the thread's running meter.
             let reported_usage = reported_message_usage(state, message);
 
+            let mut content_blocks = blocks_from_content(content);
+            let has_images = content_blocks.blocks().is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Image { .. }))
+            });
+
             if text.is_empty()
                 && calls.is_empty()
                 && content_thoughts.is_empty()
                 && streamed_thinking.is_empty()
+                && !has_images
             {
                 // Nothing to show. A draft that said something is still dropped:
                 // Pi's own final content is the authority on this message.
@@ -389,7 +397,6 @@ pub(super) fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: 
             };
             state.live.thinking_clipped = false;
             let (output_tokens, duration_ms) = raw::response_timing(message);
-            let mut content_blocks = blocks_from_content(content);
             if content_thoughts.is_empty() && !streamed_thinking.is_empty() {
                 let mut blocks = match content_blocks {
                     MessageContent::Blocks(blocks) => blocks,
