@@ -4,7 +4,7 @@
  * same state, so it lives here rather than in either one.
  */
 
-import { Clipboard, computed, effect, Keyboard, signal } from "nsh";
+import { batch, Clipboard, computed, effect, Keyboard, signal } from "nsh";
 import { Menu } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
@@ -87,6 +87,7 @@ import {
   type CompletionToken,
 } from "./composerCompletion";
 import { clearTranscriptDisclosure } from "./transcriptState";
+import { captureComposerOrigin, composerOriginSnapshot, sendFlight } from "./sendFlight";
 import { t } from "nsh/i18n";
 import { randomUUID } from "crypto";
 import { beginModelPicker, focusModel } from "./modelPicker";
@@ -740,6 +741,7 @@ export function newThreadFromSidebar(useCurrent = false): void {
 function resetDraft(): void {
   saveComposerDraft(composerSessionKey(activeThreadId()));
   leaveSubmissionComposer();
+  sendFlight.land();
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
@@ -778,6 +780,7 @@ export function openDraftThread(): void {
   }
   saveComposerDraft(composerSessionKey(activeThreadId()));
   leaveSubmissionComposer();
+  sendFlight.land();
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
@@ -981,6 +984,7 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   if (leaving !== id || environment !== previousEnvironment) {
     saveComposerDraft(composerSessionKey(leaving));
     leaveSubmissionComposer();
+    sendFlight.landForThreadSwitch(id);
   }
   if (environment !== null) draftEnvironment.set(environment);
   const daemon = environment === null ? null : commandsForEnvironment(environment);
@@ -1034,6 +1038,7 @@ export function dismissThread(id: string): void {
   if (activeThreadId() !== id) return;
   saveComposerDraft(composerSessionKey(activeThreadId()));
   leaveSubmissionComposer();
+  sendFlight.land();
   threadSubscription.close();
   endThreadRead();
   setActiveThread(null);
@@ -2090,9 +2095,27 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
     const attached = await promptImages(attempt.input.snapshot.images);
     const snapshotFiles = attempt.input.snapshot.files ?? [];
     const attachedFiles = await promptFiles(snapshotFiles);
+    const canFly = attached.length === 0 && attachedFiles.length === 0 && contexts.length === 0;
     if (mode === "send" && (attempt.originThread !== null || attempt.input.owns(composerView()))) {
+      const echoId = `local-submission:${attempt.token}`;
+      const existingIds = attempt.originThread === null
+        ? []
+        : projectedMessages(attempt.originThread).map((message) => message.id);
+      if (canFly) {
+        const from = await captureComposerOrigin();
+        if (from !== null) {
+          sendFlight.prepare({
+            token: attempt.token,
+            key: echoId,
+            text: prompt,
+            from,
+            threadId: attempt.originThread,
+            excludeKeys: existingIds,
+          });
+        }
+      }
       submissionEchoes.update((echoes) => [...echoes, {
-        id: `local-submission:${attempt.token}`,
+        id: echoId,
         token: attempt.token,
         view: attempt.input.snapshot.view,
         environment: attempt.environment,
@@ -2114,11 +2137,37 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
     } else {
       const id = attempt.originThread;
       const method = mode === "steer" ? "pi.steer" : "pi.followUp";
+      const existingSteers = mode === "steer"
+        ? [
+            ...projectedMessages(id).map((message) => message.id),
+            ...pendingSteers().map((steer) => `pending:${steer.id}`),
+          ]
+        : [];
+      if (mode === "steer" && canFly) {
+        const from = await captureComposerOrigin();
+        if (from !== null) {
+          sendFlight.prepare({
+            token: attempt.token,
+            text: prompt,
+            from,
+            threadId: id,
+            excludeKeys: existingSteers,
+          });
+        }
+      }
       try {
         if (mode === "steer") await attempt.daemon.steer(id, attempt.payload.text, attached, attachedFiles);
         else await attempt.daemon.followUp(id, attempt.payload.text, attached, attachedFiles);
-        clearAcceptedInput(attempt);
+        const origin = composerOriginSnapshot();
+        batch(() => {
+          if (clearAcceptedInput(attempt)) {
+            if (mode === "steer") sendFlight.launch(attempt.token, origin);
+          } else {
+            sendFlight.cancelByToken(attempt.token);
+          }
+        });
       } catch (error: unknown) {
+        sendFlight.cancelByToken(attempt.token);
         if (attempt.input.owns(composerView())) reportFailure(method, error);
       }
     }
@@ -2230,21 +2279,29 @@ function clearAcceptedInput(attempt: ComposerAttempt): boolean {
 function acceptedComposerSubmission(attempt: ComposerAttempt, accepted: SubmissionIdentity): void {
   if (attempt.accepted !== null) return;
   attempt.accepted = accepted;
-  submissionEchoes.update((echoes) => echoes.map((echo) => echo.token === attempt.token
-    ? { ...echo, threadId: accepted.threadId, runId: accepted.runId, acceptedMessageId: accepted.messageId }
-    : echo));
-  if (!clearAcceptedInput(attempt)) return;
-  connectionError.set("");
-  if (attempt.originThread === null) {
-    openThread(accepted.threadId, attempt.environment);
-    attempt.input.moveTo(composerView());
-  }
-  submissionTransport.set({
-    token: attempt.token,
-    view: composerView(),
-    accepted,
-    originThread: attempt.originThread,
-    environment: attempt.environment,
+  const origin = composerOriginSnapshot();
+  batch(() => {
+    sendFlight.alias(attempt.token, accepted.messageId, accepted.threadId);
+    submissionEchoes.update((echoes) => echoes.map((echo) => echo.token === attempt.token
+      ? { ...echo, threadId: accepted.threadId, runId: accepted.runId, acceptedMessageId: accepted.messageId }
+      : echo));
+    if (!clearAcceptedInput(attempt)) {
+      sendFlight.cancelByToken(attempt.token);
+      return;
+    }
+    connectionError.set("");
+    if (attempt.originThread === null) {
+      openThread(accepted.threadId, attempt.environment);
+      attempt.input.moveTo(composerView());
+    }
+    sendFlight.launch(attempt.token, origin);
+    submissionTransport.set({
+      token: attempt.token,
+      view: composerView(),
+      accepted,
+      originThread: attempt.originThread,
+      environment: attempt.environment,
+    });
   });
 }
 
@@ -2290,6 +2347,7 @@ async function submitComposerAttempt(
       composerNeedsInitialSelection = false;
     }
     if (details?.promptDispatched === false && !details.outcomeUnknown && attempt.input.canRestore(composerInput())) {
+      sendFlight.cancelByToken(attempt.token);
       draft.set(attempt.input.snapshot.text);
       draftImages.set([...attempt.input.snapshot.images]);
       draftFiles.set([...(attempt.input.snapshot.files ?? [])]);
@@ -2323,6 +2381,7 @@ function finishComposerAttempt(attempt: ComposerAttempt): void {
   }
   releaseImages(attempt.input.snapshot.images.filter((image) => !held.has(image.id)));
   if (submissionTransport()?.token === attempt.token && attempt.accepted === null) submissionTransport.set(null);
+  if (attempt.accepted === null) sendFlight.cancelByToken(attempt.token);
   submissionEchoes.update((echoes) => echoes.filter((echo) => echo.token !== attempt.token
     || (attempt.accepted !== null && echoIsOnScreen(echo) && !echoIsProjected(echo))));
 }

@@ -24,6 +24,7 @@ import { Composer } from "../../composerView";
 import { QueuedRuns } from "../../queuedRuns";
 import { TodoPanel } from "../../todoPanel";
 import { Transcript } from "../../transcript";
+import { SendFlightLayer } from "../../sendFlightLayer";
 import { IosEmptyState, IosHeaderButton, IosPage, c } from "./ui";
 import infoIcon from "../../../assets/icons/info.svg";
 import messageSquareIcon from "../../../assets/icons/message-square.svg";
@@ -48,7 +49,7 @@ function IosThreadBody(props: { id: string; showSubtitle?: boolean }) {
   };
 
   return (
-    <View style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}>
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: c().background, position: "relative" }}>
       {props.showSubtitle !== false && subtitle() !== "" ? (
         <View
           style={{
@@ -93,6 +94,7 @@ function IosThreadBody(props: { id: string; showSubtitle?: boolean }) {
         </If>
         <Composer autoFocus={isDraft()} />
       </View>
+      <SendFlightLayer />
     </View>
   );
 }

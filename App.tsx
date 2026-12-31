@@ -261,6 +261,7 @@ import {
 } from "./src/backgroundTasks";
 import { Transcript } from "./src/transcript";
 import { Composer } from "./src/composerView";
+import { SendFlightLayer } from "./src/sendFlightLayer";
 import { DialogAction } from "./src/ui";
 import { WorkspaceChangesPanel } from "./src/workspaceChangesPanel";
 import { ProjectScriptsPanel } from "./src/projectScriptsPanel";
@@ -688,6 +689,7 @@ function DesktopShell() {
               <ThreadDetailsCard openScripts={openProjectScripts} />
             </View>
           </If>
+          <SendFlightLayer />
         </View>
         </View>
         <If when={workspacePanel() !== null && currentShell() !== null}>

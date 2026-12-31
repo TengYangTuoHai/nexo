@@ -20,6 +20,7 @@ import { Composer } from "../../composerView";
 import { QueuedRuns } from "../../queuedRuns";
 import { TodoPanel } from "../../todoPanel";
 import { Transcript } from "../../transcript";
+import { SendFlightLayer } from "../../sendFlightLayer";
 import { m3 } from "../../theme";
 import { M3EmptyState, M3IconButton, M3TopAppBar } from "./ui";
 import gitBranchIcon from "../../../assets/icons/git-branch.svg";
@@ -106,7 +107,7 @@ export function AndroidThreadPane(props: {
         }
       />
 
-      <View style={{ flex: 1, minHeight: 0 }}>
+      <View style={{ flex: 1, minHeight: 0, position: "relative" }}>
         {isDraft() ? (
           <View style={{ flex: 1, minHeight: 0, justifyContent: "center", alignItems: "center", paddingHorizontal: 28, gap: 8 }}>
             <Text
@@ -137,6 +138,7 @@ export function AndroidThreadPane(props: {
           {!isDraft() ? <QueuedRuns /> : null}
           <Composer autoFocus={isDraft()} />
         </View>
+        <SendFlightLayer />
       </View>
     </View>
   );

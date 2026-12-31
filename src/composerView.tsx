@@ -2,7 +2,7 @@
  * The composer: the draft, its images, the queue and the controls under it.
  */
 
-import { computed, effect, Image, linkedSignal, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, computed, effect, Image, keyboardFrame, linkedSignal, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { JSX, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import type { AskQuestion } from "./protocol";
@@ -19,6 +19,8 @@ import { android, ios, mobile, pointerHover } from "./platform";
 import { iosTheme, m3, palette, withAlpha } from "./theme";
 import { EASE, EASE_NATIVE, MOTION, duration } from "./motion";
 import { ComposerCaret, createComposerCaret } from "./composerCaret";
+import { registerComposerOrigin } from "./sendFlight";
+import type { FlightRect } from "./sendFlightMotion";
 import { ModelEffort } from "./modelPicker";
 import {
   PermissionsMenuItems,
@@ -811,6 +813,43 @@ export function Composer(props: { autoFocus?: boolean }) {
     return draftFitHeight() <= (ios ? 22 : EDITOR_LINE_HEIGHT) + 1;
   };
   const compactComposer = () => (composing() ? pinnedCompact ?? false : desiredCompact());
+  const inputPadTop = () => (compactComposer() ? 0 : ios ? 2 : 4);
+  const inputPadBottom = () => (compactComposer() ? 0 : ios ? 2 : 4);
+  const inputPadLeft = () => (compactComposer() ? COMPACT_INPUT_LEFT : (ios ? 14 : 16) + (ios ? 2 : 4));
+  const inputPadRight = () => (compactComposer() ? COMPACT_INPUT_RIGHT : (ios ? 14 : 16) + (ios ? 2 : 4));
+  let cachedOrigin: FlightRect | null = null;
+  const measureOrigin = async (): Promise<FlightRect | null> => {
+    const node = input;
+    if (node === null) return null;
+    const measured = await node.measure().catch(() => null);
+    if (measured === null) return null;
+    const padLeft = inputPadLeft();
+    const padRight = inputPadRight();
+    const padTop = inputPadTop();
+    const padBottom = inputPadBottom();
+    const rect: FlightRect = {
+      x: measured.pagePosition.x + padLeft,
+      y: measured.pagePosition.y + padTop,
+      width: Math.max(1, measured.bounds.size.width - padLeft - padRight),
+      height: Math.max(1, measured.bounds.size.height - padTop - padBottom),
+    };
+    cachedOrigin = rect;
+    return rect;
+  };
+  const unregisterOrigin = registerComposerOrigin({
+    getRect: () => cachedOrigin,
+    measureNow: measureOrigin,
+  });
+  effect(() => {
+    void windowSize();
+    void keyboardFrame();
+    void compactComposer();
+    void measureOrigin();
+  });
+  cleanup(() => {
+    unregisterOrigin();
+    cachedOrigin = null;
+  });
   let lastCompact: boolean | null = null;
   effect(() => {
     const next = compactComposer();
@@ -1093,7 +1132,13 @@ export function Composer(props: { autoFocus?: boolean }) {
           <View style={{ position: "relative", width: "100%" }}>
             <Input
               testID="composer-input"
-              ref={(node) => { input = node; }}
+              ref={(node) => {
+                input = node;
+                if (node !== null) void measureOrigin();
+              }}
+              onLayout={() => {
+                void measureOrigin();
+              }}
               readonly={projectActionBusy() || permissionsMenu() === "composer"}
               value={draft()}
               /* The custom caret takes the native one's place once it is placed:
@@ -1120,6 +1165,7 @@ export function Composer(props: { autoFocus?: boolean }) {
               onFocus={() => {
                 writingInComposer();
                 caret?.focus();
+                void measureOrigin();
               }}
               onBlur={() => caret?.blur()}
               onSelectionChange={(event) => caret?.selectionChanged(event.start, event.end)}
@@ -1147,10 +1193,10 @@ export function Composer(props: { autoFocus?: boolean }) {
                  * glyphs above the pill's centre. */
                 minHeight: compactComposer() ? COMPACT_LINE_HEIGHT : ios ? 36 : MIN_EDITOR_HEIGHT,
                 maxHeight: compactComposer() ? COMPACT_LINE_HEIGHT : MAX_EDITOR_HEIGHT,
-                paddingTop: compactComposer() ? 0 : ios ? 2 : 4,
-                paddingBottom: compactComposer() ? 0 : ios ? 2 : 4,
-                paddingLeft: compactComposer() ? COMPACT_INPUT_LEFT : (ios ? 14 : 16) + (ios ? 2 : 4),
-                paddingRight: compactComposer() ? COMPACT_INPUT_RIGHT : (ios ? 14 : 16) + (ios ? 2 : 4),
+                paddingTop: inputPadTop(),
+                paddingBottom: inputPadBottom(),
+                paddingLeft: inputPadLeft(),
+                paddingRight: inputPadRight(),
                 color: ios ? iosTheme.label : palette.foreground,
                 placeholderColor: ios ? iosTheme.tertiaryLabel : palette.placeholder,
                 caretColor: ios ? iosTheme.accent : palette.primary,

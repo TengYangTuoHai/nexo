@@ -2,9 +2,9 @@
  * are Markdown on the canvas, and thinking/tool calls fold into process rows.
  * `src/timeline.ts` owns what a row is; this module only draws it. */
 
-import { cleanup, computed, effect, linkedSignal, List, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, keyboardFrame, linkedSignal, List, signal, Text, View, windowSize } from "nsh";
 import { Icon, tip } from "./ui";
-import type { ListRef } from "nsh";
+import type { ListRef, ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import redo2Icon from "../assets/icons/redo-2.svg";
@@ -28,6 +28,14 @@ import { MarkdownBody, promptHasList, shouldCollapsePrompt } from "./markdownVie
 import { android, pointerHover } from "./platform";
 import { m3, palette, withAlpha } from "./theme";
 import { EASE, MOTION, duration, motionAllowed } from "./motion";
+import { sendFlight } from "./sendFlight";
+import {
+  USER_BUBBLE_ANDROID_RADIUS,
+  USER_BUBBLE_JOINT_RADIUS,
+  USER_BUBBLE_PADDING_X,
+  USER_BUBBLE_PADDING_Y,
+  USER_BUBBLE_RADIUS,
+} from "./sendFlightMotion";
 import {
   formatMessageClock,
   showsSteerMarker,
@@ -68,10 +76,6 @@ import {
 } from "./transcriptState";
 
 const USER_STACK_MAX_WIDTH = "82%";
-const BUBBLE_RADIUS = 16;
-const BUBBLE_JOINT_RADIUS = 6;
-const BUBBLE_PADDING_X = 16;
-const BUBBLE_PADDING_Y = 10;
 const ROW_GAP = 16;
 const ROW_JOINT_GAP = 4;
 const COLLAPSED_PROMPT_HEIGHT = 176;
@@ -207,6 +211,7 @@ function MessageActions(props: {
   text: string;
   at: number | null;
   revealed: () => boolean;
+  instantHide?: () => boolean;
 }) {
   return (
     <View
@@ -220,7 +225,7 @@ function MessageActions(props: {
         paddingRight: 4,
         opacity: props.revealed() ? 1 : 0,
         transitionProperty: "opacity",
-        transitionDuration: duration(MOTION.instant),
+        transitionDuration: duration(props.instantHide?.() ? 0 : MOTION.instant),
         transitionTimingFunction: EASE.out,
       }}
     >
@@ -245,18 +250,73 @@ function MessageActions(props: {
 
 export function UserMessage(props: { row: () => UserMessageRow }) {
   const row = () => props.row();
-  const hovered = () => hoveredRow() === row().id;
+  const rowId = () => row().id;
+  const flightHidden = computed(() => sendFlight.hides(rowId(), row().text));
+  const hovered = () => hoveredRow() === rowId();
   /* A grouped bubble hides its actions until the pointer is on it, which keeps a
-   * run of prompts quiet. Where no pointer rests, the actions are there to press. */
+   * run of prompts quiet. Where no pointer rests, the actions are there to press.
+   * While the sent words are still flying into this bubble, hold the actions back
+   * so the timestamp and Copy button do not float over an empty slot. */
   const revealed = () =>
-    !pointerHover || !row().groupedWithNext || hovered() || copiedRow() === row().id;
+    !flightHidden() && (!pointerHover || !row().groupedWithNext || hovered() || copiedRow() === rowId());
   const fullWidth = computed(() => promptHasList(row().text));
   const collapsible = computed(() => shouldCollapsePrompt(row().text));
-  const collapsed = () => collapsible() && !expandedUserMessages().includes(row().id);
+  const collapsed = () => collapsible() && !expandedUserMessages().includes(rowId());
   const attachments = computed<readonly MessageAttachment[]>(() => row().attachments ?? [
     ...row().images.map((src) => ({ kind: "image" as const, src })),
     ...row().files.map((file) => ({ kind: "file" as const, file })),
   ]);
+  let bubbleRef: ViewRef | null = null;
+  let mounted = true;
+  const reportBubbleRect = () => {
+    const current = row();
+    const id = current.id;
+    if (!mounted || !sendFlight.hides(id, current.text) || bubbleRef === null) return;
+    const base = android ? USER_BUBBLE_ANDROID_RADIUS : USER_BUBBLE_RADIUS;
+    const corners = {
+      topRight: current.groupedWithPrevious ? USER_BUBBLE_JOINT_RADIUS : base,
+      bottomRight: current.groupedWithNext ? USER_BUBBLE_JOINT_RADIUS : base,
+    };
+    void bubbleRef
+      .measure()
+      .then((measured) => {
+        if (!mounted || measured === null || !sendFlight.hides(id, current.text)) return;
+        sendFlight.reportTarget(
+          id,
+          {
+            x: measured.pagePosition.x,
+            y: measured.pagePosition.y,
+            width: measured.bounds.size.width,
+            height: measured.bounds.size.height,
+          },
+          corners,
+        );
+      })
+      .catch(() => {});
+  };
+  /* Claim newly arrived daemon-assigned pending steer bubbles when a steer flight
+   * is waiting for its target row. */
+  effect(() => {
+    const current = row();
+    if (current.pending === true && current.echo !== true && current.text !== "") {
+      sendFlight.claim(current.id, current.text);
+    }
+  });
+  /* Re-measure while hidden so the flight tracks scroll, layout and keyboard
+   * dismissal frame by frame. */
+  effect(() => {
+    if (!flightHidden()) return;
+    void sendFlight.measureTick();
+    void keyboardFrame();
+    void windowSize();
+    reportBubbleRect();
+    const raf = requestAnimationFrame(reportBubbleRect);
+    cleanup(() => cancelAnimationFrame(raf));
+  });
+  cleanup(() => {
+    mounted = false;
+    bubbleRef = null;
+  });
   /* The stack keeps the lane's 82% as a definite width, not only a percentage
    * `maxWidth`: nsh's text view measures a wrapped line against this width only
    * when the stack has one, so a long unbreakable token (a URL, a hex string)
@@ -315,15 +375,25 @@ export function UserMessage(props: { row: () => UserMessageRow }) {
           <If when={row().text !== ""}>
             <View
               testID={`turn-bubble-${row().id}`}
+              ref={(node) => {
+                bubbleRef = node;
+                reportBubbleRect();
+              }}
+              onLayout={reportBubbleRect}
               style={{
                 width: fullWidth() ? "100%" : undefined,
                 maxWidth: "100%",
-                paddingHorizontal: BUBBLE_PADDING_X,
-                paddingVertical: BUBBLE_PADDING_Y,
+                paddingHorizontal: USER_BUBBLE_PADDING_X,
+                paddingVertical: USER_BUBBLE_PADDING_Y,
                 backgroundColor: android ? m3.surfaceContainerHigh : palette.messageSurface,
-                borderRadius: android ? 20 : BUBBLE_RADIUS,
-                borderTopRightRadius: row().groupedWithPrevious ? BUBBLE_JOINT_RADIUS : android ? 20 : BUBBLE_RADIUS,
-                borderBottomRightRadius: row().groupedWithNext ? BUBBLE_JOINT_RADIUS : android ? 20 : BUBBLE_RADIUS,
+                borderRadius: android ? USER_BUBBLE_ANDROID_RADIUS : USER_BUBBLE_RADIUS,
+                borderTopRightRadius: row().groupedWithPrevious
+                  ? USER_BUBBLE_JOINT_RADIUS
+                  : android ? USER_BUBBLE_ANDROID_RADIUS : USER_BUBBLE_RADIUS,
+                borderBottomRightRadius: row().groupedWithNext
+                  ? USER_BUBBLE_JOINT_RADIUS
+                  : android ? USER_BUBBLE_ANDROID_RADIUS : USER_BUBBLE_RADIUS,
+                opacity: flightHidden() ? 0 : 1,
               }}
             >
               <View style={{
@@ -356,7 +426,7 @@ export function UserMessage(props: { row: () => UserMessageRow }) {
               </If>
             </View>
           </If>
-          <MessageActions id={row().id} text={row().text} at={row().at} revealed={revealed} />
+          <MessageActions id={row().id} text={row().text} at={row().at} revealed={revealed} instantHide={flightHidden} />
         </View>
       </View>
     </View>
@@ -398,6 +468,7 @@ function sameMinimapBasis(
 export function Transcript(props: { compact?: boolean }) {
   let list: ListRef | null = null;
   let followingEnd = true;
+  let scrollMeasureRaf: number | undefined;
   /* A list made anew for another thread starts with no visible range until it
    * lays out and reports its rows. */
   const visibleRows = linkedSignal<MinimapVisibleRange | null>(() => {
@@ -436,6 +507,24 @@ export function Transcript(props: { compact?: boolean }) {
   effect(() => {
     if (threadLoading()) list = null;
   });
+  /* If a flying message's target row genuinely leaves the transcript (not a
+   * virtualized `<List>` cell recycling across row indices), land the flight
+   * instead of leaving words flying toward a deleted row. */
+  effect(() => {
+    const currentRows = rows();
+    const active = sendFlight.current();
+    if (
+      active === null ||
+      active.phase !== "flying" ||
+      active.keys.length === 0 ||
+      active.target === null
+    ) {
+      return;
+    }
+    if (!currentRows.some((entry) => active.keys.includes(entry.id))) {
+      sendFlight.land(active.id);
+    }
+  });
   effect(() => {
     const request = transcriptFollowRequest();
     if (request === lastFollowRequest) return;
@@ -458,6 +547,10 @@ export function Transcript(props: { compact?: boolean }) {
   });
   cleanup(() => {
     list = null;
+    if (scrollMeasureRaf !== undefined) {
+      cancelAnimationFrame(scrollMeasureRaf);
+      scrollMeasureRaf = undefined;
+    }
     clearTranscriptTimers();
   });
   const offlineEmpty = () => {
@@ -540,6 +633,12 @@ export function Transcript(props: { compact?: boolean }) {
                 contentStyle={{ paddingHorizontal: props.compact ? 12 : 24, paddingVertical: 16 }}
                 onScroll={(event) => {
                   followingEnd = event.contentSize.height - event.size.height - event.offset.y <= FOLLOW_END_THRESHOLD;
+                  if (sendFlight.current() !== null && scrollMeasureRaf === undefined) {
+                    scrollMeasureRaf = requestAnimationFrame(() => {
+                      scrollMeasureRaf = undefined;
+                      sendFlight.requestTargetMeasure();
+                    });
+                  }
                 }}
                 onViewableItemsChange={props.compact ? undefined : noteViewableItems}
                 onLoadMoreAtStart={load}
