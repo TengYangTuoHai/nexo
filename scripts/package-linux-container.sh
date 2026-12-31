@@ -52,7 +52,29 @@ docker build --pull=false --platform "$platform" \
   --build-arg "NSH_VERSION=${NSH_VERSION:-v0.12.0}" \
   -t "nexo-linux-build:$arch" \
   -f "$staging/source/scripts/linux-build.Dockerfile" "$staging/source/scripts"
-container="$(docker create --platform "$platform" -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" "nexo-linux-build:$arch" \
+# The container is created fresh for every build, so Cargo re-fetches the
+# crates.io index and every crate each time: the last `linux-x86_64` build spent
+# 3m53s on the index and then downloaded 151 crates before compiling anything.
+# A named volume outlives the `docker rm` in `cleanup`, so the registry is paid
+# for once per runner rather than once per build. Both architectures share it:
+# the registry holds the index and the crate sources, which are architecture-
+# independent, and Cargo locks it while resolving, so two builds that meet here
+# wait rather than interleave.
+#
+# `/root/.cargo` is the container's Cargo home because the Dockerfile sets
+# `HOME=/root`; the toolchain that lives beside it is not in the volume, so a
+# new build image can never meet an older toolchain's cache. The registry needs
+# no rule of its own: Cargo keys it by crate name, version and checksum, so a
+# shared registry can only hand out what `Cargo.lock` already pinned.
+#
+# The build directories stay uncached on purpose. `docker cp` stamps every
+# source file with the copy time, so Cargo re-fingerprints the workspace crates
+# against them whatever the volume holds, and the F7 step in
+# `scripts/package-macos.sh` exists because a release build must not inherit a
+# native build from before the last Rust change — a volume over `target` or
+# `.nsh/rust/target` is exactly the thing that would carry one.
+container="$(docker create --platform "$platform" -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
+  -v nexo-cargo-registry:/root/.cargo/registry "nexo-linux-build:$arch" \
   bash -lc './scripts/package-linux.sh /out && python3 scripts/test-release-linux.py /out/Nexo-linux-'"$arch"'.tar.gz')"
 docker cp "$staging/source/." "$container:/work"
 docker start -a "$container"
