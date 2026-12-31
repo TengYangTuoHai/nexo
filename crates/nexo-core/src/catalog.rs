@@ -32,9 +32,16 @@ use std::path::Path;
 use std::time::Duration;
 
 /// How long a one-shot catalog probe may take. Pi's own startup is well under a
-/// second on a warm machine; the margin is for a cold extension load, and it is a
-/// *bound* rather than a wait a person is expected to sit through.
-pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// second on a warm machine; the margin is for a cold extension load or busy
+/// host during long-running turns, and it is a *bound* rather than a wait a
+/// person is expected to sit through.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a catalog probe waits for its reader and drain threads after
+/// stopping its temporary child. Matches `RuntimeManager`'s bounded retirement
+/// so a lingering descendant holding stdout/stderr open cannot pin a daemon
+/// request worker forever.
+pub const PROBE_STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// The arguments a catalog probe passes Pi, and omp.
 ///
@@ -80,11 +87,13 @@ pub fn rpc_models_config(config: BridgeConfig) -> Result<Vec<Value>, String> {
         .map_err(|error| format!("could not read Pi's catalog: {error}"))?;
     let answer = bridge.request(json!({ "type": "get_available_models" }), PROBE_TIMEOUT);
     bridge.close();
-    bridge.join();
-    /* The channel ends with the bridge's own sender, so the drain thread can only
-     * be joined after the bridge is gone. */
+    bridge.join_within(PROBE_STOP_WAIT);
+    /* Drop the bridge so the drain thread observes EOF once the reader exits,
+     * but bound the join: if a grandchild held stdout open past `PROBE_STOP_WAIT`
+     * and the reader was detached, `records` will stay open until that grandchild
+     * exits, and waiting unboundedly would leak this daemon request worker. */
     drop(bridge);
-    let _ = drain.join();
+    let _ = crate::process::join_within(drain, Duration::from_secs(1));
 
     let answer = answer.map_err(|error| error.to_string())?;
     if answer.get("success").and_then(Value::as_bool) != Some(true) {

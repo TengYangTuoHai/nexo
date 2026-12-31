@@ -692,3 +692,50 @@ fn dsh_catalog_fixture_child() {
         "a catalog opened or inspected a thread session: {methods:?}"
     );
 }
+
+#[test]
+fn concurrent_catalog_queries_for_the_same_thread_coalesce_into_one_probe() {
+    let harness = Harness::new("thread-catalog-coalesce");
+    let id = harness.thread();
+    harness.select(&id, "chosen", "selected", "high");
+    std::fs::write(harness.workspace.join(".hold-catalog"), "").unwrap();
+
+    let service_a = Arc::clone(&harness.service);
+    let id_a = id.clone();
+    let models_call = std::thread::spawn(move || {
+        request(
+            &service_a,
+            "models",
+            Method::PiAvailableModels,
+            json!({ "threadId": id_a }),
+        )
+    });
+    wait_for(harness.workspace.join(".catalog-waiting"));
+
+    let service_b = Arc::clone(&harness.service);
+    let id_b = id.clone();
+    let levels_call = std::thread::spawn(move || {
+        request(
+            &service_b,
+            "levels",
+            Method::PiAvailableThinkingLevels,
+            json!({ "threadId": id_b }),
+        )
+    });
+    // Give the second request time to attach to the in-flight probe before release.
+    std::thread::sleep(Duration::from_millis(80));
+    std::fs::write(harness.workspace.join(".release-catalog"), "").unwrap();
+
+    let models = models_call.join().unwrap();
+    let levels = levels_call.join().unwrap();
+    assert!(models.ok && levels.ok, "{models:?}; {levels:?}");
+    assert_eq!(
+        levels.data.unwrap()["data"]["levels"],
+        json!(["low", "high"])
+    );
+    assert_eq!(
+        lines(harness.workspace.join(".catalog-requests.log")),
+        ["get_available_models"],
+        "concurrent models + levels queries spawned duplicate probes"
+    );
+}

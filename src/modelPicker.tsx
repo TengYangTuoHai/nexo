@@ -157,6 +157,9 @@ export type ModelPickerProps = {
   currentLevel: string | null;
   onPickModel: (model: CatalogModel) => void;
   onPickLevel: (level: string) => void;
+  /** Called when the user selects an agent rail, so an unloaded or previously
+   * failed catalog can be fetched immediately without closing the picker. */
+  onInspectAgent?: (agent: AgentKind) => void;
   /** The composition a harness thread runs — or, for a draft, would be built with.
    * `null` for anything that is not the harness, which is when the footer has no
    * mode control to draw. */
@@ -193,7 +196,8 @@ function pickerLevels(
   if (isThread) return { levels: availableThinkingLevels(), note: null };
   const declared = declaredLevels(current);
   if (declared === null) {
-    return { levels: [], note: catalogFetching() ? "loading" : "afterFirstTurn" };
+    const agent = current !== null && "agent" in current && current.agent !== undefined ? current.agent : null;
+    return { levels: [], note: catalogFetching(agent) ? "loading" : "afterFirstTurn" };
   }
   return { levels: declared, note: declared.length === 0 ? "none" : null };
 }
@@ -255,6 +259,12 @@ export function ModelPicker(props: ModelPickerProps) {
   const rows = computed(() => filterModels(offered(), query()));
   const index = computed(() => Math.min(highlighted(), Math.max(rows().length - 1, 0)));
   currentRows = () => rows();
+
+  const railFetching = (): boolean => {
+    const rail = activeRail();
+    if (rail === null || rail === "favorites") return catalogFetching();
+    return catalogFetching(rail);
+  };
 
   const emptyMessage = (): string => {
     if (!props.hasThread && railAgents().length === 0) {
@@ -373,8 +383,11 @@ export function ModelPicker(props: ModelPickerProps) {
                 highlighted.set(0);
                 return;
               }
-              railFilter.set(entry === (activeRail() ?? scopeAgent()) ? null : entry);
+              const nextRail = entry === (activeRail() ?? scopeAgent()) ? null : entry;
+              railFilter.set(nextRail);
               highlighted.set(0);
+              const target = nextRail ?? scopeAgent();
+              props.onInspectAgent?.(target);
             }}
           />
 
@@ -421,7 +434,7 @@ export function ModelPicker(props: ModelPickerProps) {
             >
               <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 }}>
                 <Text style={{ color: palette.mutedForeground, fontSize: 14, textAlign: "center", numberOfLines: 3 }}>
-                  {catalogFetching() ? t("model.loadingModels") : emptyMessage()}
+                  {railFetching() ? t("model.loadingModels") : emptyMessage()}
                 </Text>
               </View>
             </If>

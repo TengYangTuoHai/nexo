@@ -152,13 +152,29 @@ impl<K, H> HostPool<K, H> {
     where
         K: Eq + Hash,
     {
+        self.acquire_status_with(key, is_alive, start, attach)
+            .map(|(host, _)| host)
+    }
+
+    /// Same as [`Self::acquire_with`], also returning whether an already-running
+    /// host was reused (`true`) rather than booted by this call (`false`).
+    pub(crate) fn acquire_status_with(
+        &self,
+        key: K,
+        is_alive: impl Fn(&H) -> bool,
+        start: impl FnOnce() -> Result<Arc<H>, String>,
+        attach: impl FnOnce(&H, Weak<PoolSlot<H>>),
+    ) -> Result<(Arc<H>, bool), String>
+    where
+        K: Eq + Hash,
+    {
         let slot = self.slot(key);
         let mut dead_host: Option<Arc<H>> = None;
         loop {
             let mut state = slot.state.lock().expect("host slot");
             match &*state {
                 SlotState::RunningStrong(host) if is_alive(host) => {
-                    return Ok(Arc::clone(host));
+                    return Ok((Arc::clone(host), true));
                 }
                 SlotState::RunningStrong(_) => {
                     if let SlotState::RunningStrong(old) =
@@ -169,7 +185,7 @@ impl<K, H> HostPool<K, H> {
                     break;
                 }
                 SlotState::RunningWeak(running) => match running.upgrade() {
-                    Some(host) if is_alive(&host) => return Ok(host),
+                    Some(host) if is_alive(&host) => return Ok((host, true)),
                     // Its last lease is letting go right now, so its stop is
                     // about to vacate the slot: starting here would race teardown.
                     None => {
@@ -227,7 +243,7 @@ impl<K, H> HostPool<K, H> {
                 };
                 guard.armed = false;
                 slot.changed.notify_all();
-                Ok(host)
+                Ok((host, false))
             }
             // A boot that failed is nobody's host: the next caller tries again
             // rather than inheriting this one's refusal.
@@ -340,6 +356,20 @@ mod tests {
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].id, 3);
         assert!(pool.drain_all().is_empty());
+    }
+
+    #[test]
+    fn acquire_status_reports_whether_the_host_was_reused() {
+        let pool = HostPool::<&str, FakeHost>::strong();
+        let (first, reused_first) = pool
+            .acquire_status_with("k", FakeHost::is_alive, || Ok(FakeHost::new(1)), FakeHost::attach)
+            .expect("first");
+        assert!(!reused_first);
+        let (second, reused_second) = pool
+            .acquire_status_with("k", FakeHost::is_alive, || Ok(FakeHost::new(2)), FakeHost::attach)
+            .expect("second");
+        assert!(reused_second);
+        assert_eq!(first.id, second.id);
     }
 
     #[test]

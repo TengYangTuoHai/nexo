@@ -31,6 +31,7 @@ import {
   closeModelPicker,
   composerThinkingLevel,
   currentShell,
+  ensureCatalogAgent,
   modelMenuOpen,
   openDraftThread,
   pickAgentPreset,
@@ -514,6 +515,7 @@ export function AndroidShell() {
           currentLevel={composerThinkingLevel()}
           onPickModel={pickModel}
           onPickLevel={pickThinkingLevel}
+          onInspectAgent={(agent) => void ensureCatalogAgent(agent)}
           agentPreset={agentPresetChoice}
           onPickAgentPreset={pickAgentPreset}
           workMode={threadWorkMode}

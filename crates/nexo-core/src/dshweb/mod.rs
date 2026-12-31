@@ -1185,14 +1185,31 @@ pub struct Offer {
     pub presets: Value,
 }
 
-pub fn offer(config: &HostConfig) -> Result<Offer, String> {
-    let host = host::acquire(config)?;
-    let catalog = host.rpc("models/catalog", json!({}))?;
-    let roster = host.rpc("agentPresets/list", json!({}))?;
+fn read_offer(host: &Host) -> Result<Offer, host::RpcError> {
+    let catalog = host.rpc_checked("models/catalog", json!({}))?;
+    let roster = host.rpc_checked("agentPresets/list", json!({}))?;
     Ok(Offer {
         models: translate::catalog_values(&catalog),
         presets: preset_roster(&roster),
     })
+}
+
+pub fn offer(config: &HostConfig) -> Result<Offer, String> {
+    let (host, reused) = host::acquire_status(config)?;
+    match read_offer(&host) {
+        Ok(offer) => Ok(offer),
+        Err(host::RpcError::Transport(reason)) if reused => {
+            if !host.is_alive() {
+                host.close("the harness host exited during catalog read");
+            } else if !host.shutdown_if_idle("the idle harness host failed a catalog read") {
+                return Err(reason);
+            }
+            drop(host);
+            let fresh = host::acquire(config)?;
+            read_offer(&fresh).map_err(|error| error.to_string())
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// The compositions alone, for a caller whose routes are already known.
@@ -1200,9 +1217,24 @@ pub fn offer(config: &HostConfig) -> Result<Offer, String> {
 /// The roster belongs to the host, so a composer that has no thread yet can offer
 /// it before anything exists: the same call a session makes when it opens.
 pub fn presets(config: &HostConfig) -> Result<Value, String> {
-    let host = host::acquire(config)?;
-    let roster = host.rpc("agentPresets/list", json!({}))?;
-    Ok(preset_roster(&roster))
+    let (host, reused) = host::acquire_status(config)?;
+    match host.rpc_checked("agentPresets/list", json!({})) {
+        Ok(roster) => Ok(preset_roster(&roster)),
+        Err(host::RpcError::Transport(reason)) if reused => {
+            if !host.is_alive() {
+                host.close("the harness host exited during preset read");
+            } else if !host.shutdown_if_idle("the idle harness host failed a preset read") {
+                return Err(reason);
+            }
+            drop(host);
+            let fresh = host::acquire(config)?;
+            let roster = fresh
+                .rpc_checked("agentPresets/list", json!({}))
+                .map_err(|error| error.to_string())?;
+            Ok(preset_roster(&roster))
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// The host's roster folded into the shape a session reports, so a draft and a

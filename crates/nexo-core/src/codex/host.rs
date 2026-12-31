@@ -51,7 +51,7 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(90);
 const STDERR_TAIL_BYTES: usize = 16 * 1024;
 
 /// How long a catalog read may take.
-pub const CATALOG_TIMEOUT: Duration = Duration::from_secs(20);
+pub const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How to start one host.
 #[derive(Debug, Clone)]
@@ -219,6 +219,29 @@ impl Host {
         self.closed.lock().expect("closed state").clone()
     }
 
+    /// Whether the host process has neither been closed nor exited on its own.
+    ///
+    /// Checking `try_wait` catches a dead `codex app-server` even when a
+    /// grandchild (such as an MCP server) inherited stdout and prevented the
+    /// reader thread from observing EOF. Never locks the pool slot.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        if self.closed_reason().is_some() {
+            return false;
+        }
+        let mut guard = self.child.lock().expect("child");
+        match guard.as_mut() {
+            Some(child) => !matches!(child.try_wait(), Ok(Some(_))),
+            None => false,
+        }
+    }
+
+    /// Whether any live thread session is currently attached to this host.
+    #[must_use]
+    pub fn has_active_sessions(&self) -> bool {
+        !self.sessions.lock().expect("sessions").is_empty()
+    }
+
     /// The last of what the host wrote to stderr.
     #[must_use]
     pub fn stderr_tail(&self) -> String {
@@ -337,26 +360,32 @@ impl Host {
     }
 
     fn write(&self, message: &Value) -> Result<(), String> {
-        let mut guard = self.stdin.lock().expect("stdin");
-        let Some(stdin) = guard.as_mut() else {
-            return Err(self
-                .closed_reason()
-                .unwrap_or_else(|| "Codex's input is closed".to_owned()));
+        let write_result = {
+            let mut guard = self.stdin.lock().expect("stdin");
+            let Some(stdin) = guard.as_mut() else {
+                return Err(self
+                    .closed_reason()
+                    .unwrap_or_else(|| "Codex's input is closed".to_owned()));
+            };
+            let mut line = serde_json::to_vec(message).map_err(|error| error.to_string())?;
+            line.push(b'\n');
+            stdin.write_all(&line).and_then(|()| stdin.flush())
         };
-        let mut line = serde_json::to_vec(message).map_err(|error| error.to_string())?;
-        line.push(b'\n');
-        stdin
-            .write_all(&line)
-            .and_then(|()| stdin.flush())
-            .map_err(|error| format!("Codex's input could not be written: {error}"))
+        if let Err(error) = write_result {
+            let reason = format!("Codex's input could not be written: {error}");
+            self.close(&reason);
+            return Err(reason);
+        }
+        Ok(())
     }
 
-    /// Marks the host gone and wakes everything that was waiting on it.
-    fn close(&self, reason: &str) {
+    /// Marks the host gone and wakes everything waiting on it, without touching
+    /// the pool slot (safe from `Drop`).
+    fn close_local(&self, reason: &str) -> bool {
         {
             let mut closed = self.closed.lock().expect("closed state");
             if closed.is_some() {
-                return;
+                return false;
             }
             *closed = Some(reason.to_owned());
         }
@@ -370,10 +399,18 @@ impl Host {
                 reason: reason.to_owned(),
             });
         }
+        true
+    }
+
+    /// Marks the host gone, wakes waiters, and vacates its pool slot.
+    pub(crate) fn close(&self, reason: &str) {
+        if !self.close_local(reason) {
+            return;
+        }
         // The pool learns about this through the weak slot, not through a lock:
         // the next acquire replaces a closed host.
         if let Some(slot) = self.slot.get().and_then(Weak::upgrade) {
-            slot.vacate_if_dead(|host| host.closed_reason().is_none());
+            slot.vacate_if_dead(Host::is_alive);
         }
     }
 
@@ -443,6 +480,7 @@ impl Drop for Host {
         // No joins here: this may run on the host's own reader thread, and a
         // thread cannot join itself. Closing stdin and the process is enough for
         // the readers to see their end and leave.
+        self.close_local("the Codex host stopped");
         let _ = self.stdin.lock().expect("stdin").take();
         let child = self.child.lock().expect("child").take();
         if let Some(mut child) = child {
@@ -543,13 +581,26 @@ pub fn acquire(config: &HostConfig) -> Result<Arc<Host>, String> {
     acquire_with(config, Host::boot)
 }
 
+/// Same as [`acquire`], also reporting whether an existing resident host was
+/// reused (`true`) rather than freshly booted (`false`).
+pub(crate) fn acquire_status(config: &HostConfig) -> Result<(Arc<Host>, bool), String> {
+    pool().acquire_status_with(
+        config.program.clone(),
+        Host::is_alive,
+        || Host::boot(config),
+        |host, slot| {
+            let _ = host.slot.set(slot);
+        },
+    )
+}
+
 fn acquire_with(
     config: &HostConfig,
     start: impl FnOnce(&HostConfig) -> Result<Arc<Host>, String>,
 ) -> Result<Arc<Host>, String> {
     pool().acquire_with(
         config.program.clone(),
-        |host| host.closed_reason().is_none(),
+        Host::is_alive,
         || start(config),
         |host, slot| {
             let _ = host.slot.set(slot);

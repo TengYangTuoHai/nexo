@@ -34,6 +34,7 @@ export type ModelPickerModelProps = {
   current: ThreadModel | null;
   onPickModel: (model: CatalogModel) => void;
   onPickLevel: (level: string) => void;
+  onInspectAgent?: (agent: AgentKind) => void;
 };
 
 export function isCurrentModel(entry: CatalogModel, current: ThreadModel | null): boolean {
@@ -111,16 +112,38 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
     props.onPickLevel(level);
   };
 
+  const selectRail = (next: RailKind): void => {
+    rail.set(next);
+    if (next !== "favorites") props.onInspectAgent?.(next);
+  };
+
+  const railFetching = (): boolean => {
+    const allowed = visibleAgents();
+    if (allowed.length === 0) return false;
+    const active = rail();
+    if (active === "favorites" || searchingAllAgents()) return catalogFetching();
+    const target = allowed.includes(active) ? active : allowed[0];
+    return catalogFetching(target);
+  };
+
   const thinkingLevels = computed<{ levels: string[]; note: ThinkingNote | null }>(() => {
     if (props.hasThread) {
       const live = availableThinkingLevels();
       if (live.length > 0) return { levels: live, note: null };
       const declared = declaredLevels(props.current);
       if (declared !== null && declared.length > 0) return { levels: [], note: "loading" };
-      return { levels: [], note: catalogFetching() ? "loading" : "none" };
+      return { levels: [], note: catalogFetching(props.agent) ? "loading" : "none" };
     }
-    const declared = declaredLevels(draftRouteInView() ?? props.current);
-    if (declared === null) return { levels: [], note: catalogFetching() ? "loading" : "afterFirstTurn" };
+    const route = draftRouteInView();
+    const declared = declaredLevels(route ?? props.current);
+    const activeRail = rail();
+    const routeAgent: AgentKind | null =
+      route !== null
+        ? route.agent
+        : activeRail === "favorites"
+          ? null
+          : activeRail;
+    if (declared === null) return { levels: [], note: catalogFetching(routeAgent) ? "loading" : "afterFirstTurn" };
     return { levels: declared, note: declared.length === 0 ? "none" : null };
   });
 
@@ -134,7 +157,7 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
 
   const emptyMessage = (): string => {
     if (!props.hasThread && visibleAgents().length === 0) return t("model.allAgentsDisabled");
-    if (catalogFetching()) return t("mobile.loadingModels");
+    if (railFetching()) return t("mobile.loadingModels");
     if (searching()) return t("mobile.noModelsFound");
     if (rail() === "favorites") return t("mobile.noFavoriteModels");
     const problem = railProblem();
@@ -182,6 +205,8 @@ export function createModelPickerModel(props: ModelPickerModelProps) {
     page,
     query,
     rail,
+    selectRail,
+    railFetching,
     visibleAgents,
     searching,
     searchingAllAgents,

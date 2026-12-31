@@ -100,6 +100,11 @@ pub struct Service {
     /// The threads with an agent process, and the lock that orders their starts.
     /// The manager owns that lock itself, so a start it performs never holds it.
     runtimes: RuntimeManager,
+    /// In-flight live catalog probes keyed by `(agent, program, workspace)` so
+    /// concurrent reads (such as `pi.availableModels` + `pi.availableThinkingLevels`,
+    /// or multiple connected windows) share one probe instead of spawning duplicate
+    /// subprocesses against the same agent.
+    catalog_probes: commands::CatalogProbes,
     workspace: nexo_core::workspace::WorkspaceService,
     workspace_changes: nexo_core::workspace_changes::WorkspaceChanges,
     script_runner: nexo_core::project_scripts::ScriptRunner,
@@ -149,6 +154,7 @@ impl Service {
             store,
             projector: Mutex::new(Projector::new()),
             runtimes,
+            catalog_probes: commands::CatalogProbes::default(),
             workspace,
             workspace_changes: nexo_core::workspace_changes::WorkspaceChanges::default(),
             script_runner: nexo_core::project_scripts::ScriptRunner::default(),

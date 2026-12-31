@@ -456,3 +456,125 @@ fn a_withdrawn_user_question_clears_the_dialog_it_showed() {
     assert_eq!(refused["success"], json!(false));
     session.close();
 }
+
+#[test]
+fn offer_recovers_when_a_reused_idle_harness_host_rejects_auth() {
+    let scratch = Scratch::new("dsh-offer-recovery");
+    let counter = scratch.path().join("boots");
+    // Boot #1 answers one offer cleanly, then rejects the next `models/catalog`
+    // with HTTP 401 while the mux socket's 2 s read tick still keeps it alive
+    // in the weak pool. `dshweb::offer` must retire the stale idle host, boot
+    // #2, and return its catalog.
+    let program = scratch.write(
+        "dsh-stale-auth",
+        &format!(
+            r#"#!/usr/bin/env python3
+import base64, hashlib, http.server, json, os, socketserver, sys, threading
+
+counter_path = {counter:?}
+boot = 1
+if os.path.exists(counter_path):
+    boot = int(open(counter_path).read().strip() or "0") + 1
+open(counter_path, "w").write(str(boot))
+
+state = {{"catalog_calls": 0}}
+lock = threading.Lock()
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, fmt, *args):
+        pass
+    def do_GET(self):
+        if self.path.startswith("/?token="):
+            self.send_response(303)
+            self.send_header("Set-Cookie", f"dsh-auth-test=boot-{{boot}}; Path=/")
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if self.path == "/api/remote.mux":
+            key = self.headers.get("Sec-WebSocket-Key", "")
+            accept = base64.b64encode(
+                hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+            ).decode()
+            self.wfile.write((
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {{accept}}\r\n\r\n"
+            ).encode())
+            self.wfile.flush()
+            try:
+                while self.rfile.read(1):
+                    pass
+            except Exception:
+                pass
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        method = self.path[len("/api/"):]
+        if method == "models/catalog":
+            with lock:
+                state["catalog_calls"] += 1
+                call_num = state["catalog_calls"]
+            if boot == 1 and call_num >= 2:
+                body = b"Unauthorized"
+                self.send_response(401)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            value = {{
+                "groups": [{{
+                    "id": "fixture",
+                    "models": [{{
+                        "id": f"dsh-boot-{{boot}}",
+                        "name": f"DSH Boot {{boot}}",
+                        "reasoning": {{"efforts": [{{"id": "low"}}, {{"id": "high"}}]}},
+                    }}],
+                }}]
+            }}
+        elif method == "agentPresets/list":
+            value = {{"presets": [{{"id": "standard", "name": "Standard", "isDefault": True}}]}}
+        else:
+            value = {{}}
+        body = json.dumps({{"result": {{"ok": True, "value": value}}}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+srv = Server(("127.0.0.1", 0), Handler)
+port = srv.server_address[1]
+print(f"dsh web: http://127.0.0.1:{{port}}/?token=tok-{{boot}}", flush=True)
+srv.serve_forever()
+"#,
+            counter = counter.to_string_lossy(),
+        ),
+    );
+    let config = HostConfig {
+        program,
+        path: std::env::var("PATH").unwrap_or_default(),
+    };
+    let first = nexo_core::dshweb::offer(&config).expect("first offer");
+    assert_eq!(first.models[0]["id"], json!("dsh-boot-1"));
+
+    // Immediately call offer() again while boot #1 is still held alive by the
+    // mux thread's 2 s tick: boot #1 returns 401, and offer() must recycle the
+    // stale idle host and return boot #2's catalog.
+    let second = nexo_core::dshweb::offer(&config).expect("recovered offer");
+    assert_eq!(second.models[0]["id"], json!("dsh-boot-2"));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "2");
+}

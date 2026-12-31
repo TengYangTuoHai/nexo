@@ -100,6 +100,25 @@ pub struct HostConfig {
 /// A frame of one stream, as the socket delivered it.
 pub type Sink = Arc<dyn Fn(Value) + Send + Sync>;
 
+/// Why a unary RPC against the harness host did not succeed.
+///
+/// Distinguishing transport failures (dead/closing host, broken HTTP, expired
+/// auth cookie) from application-level refusals lets host-wide catalog reads
+/// recover from a stale long-lived host without retrying genuine profile errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RpcError {
+    Transport(String),
+    Refused(String),
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RpcError::Transport(message) | RpcError::Refused(message) => write!(f, "{message}"),
+        }
+    }
+}
+
 /// One connected host.
 pub struct Host {
     http: Http,
@@ -305,8 +324,13 @@ impl Host {
 
     /// One unary call, and the answer's `value`.
     pub fn rpc(&self, method: &str, args: Value) -> Result<Value, String> {
+        self.rpc_checked(method, args).map_err(|error| error.to_string())
+    }
+
+    /// One unary call distinguishing transport/host failures from RPC refusals.
+    pub fn rpc_checked(&self, method: &str, args: Value) -> Result<Value, RpcError> {
         if let Some(reason) = self.closed.lock().expect("closed lock").clone() {
-            return Err(reason);
+            return Err(RpcError::Transport(reason));
         }
         let body = json!({
             "type": "client-request",
@@ -317,16 +341,30 @@ impl Host {
         let response = self
             .http
             .post_json(&format!("/api/{method}"), &body.to_string())
-            .map_err(|error| format!("{DISPLAY_NAME} did not answer `{method}`: {error}"))?;
-        let value: Value = serde_json::from_slice(&response.body)
-            .map_err(|error| format!("`{method}` answered something that is not JSON: {error}"))?;
+            .map_err(|error| {
+                RpcError::Transport(format!("{DISPLAY_NAME} did not answer `{method}`: {error}"))
+            })?;
+        if matches!(response.status, 401 | 403) {
+            return Err(RpcError::Transport(format!(
+                "{DISPLAY_NAME} rejected `{method}` (HTTP {})",
+                response.status
+            )));
+        }
+        let value: Value = serde_json::from_slice(&response.body).map_err(|error| {
+            RpcError::Transport(format!(
+                "`{method}` answered something that is not JSON (HTTP {}): {error}",
+                response.status
+            ))
+        })?;
         let result = &value["result"];
         if result["ok"].as_bool() != Some(true) {
             let code = result["error"]["code"].as_str().unwrap_or("unknown");
             let message = result["error"]["message"]
                 .as_str()
                 .unwrap_or("the harness refused the request");
-            return Err(format!("{DISPLAY_NAME} refused `{method}` ({code}): {message}"));
+            return Err(RpcError::Refused(format!(
+                "{DISPLAY_NAME} refused `{method}` ({code}): {message}"
+            )));
         }
         Ok(result["value"].clone())
     }
@@ -416,6 +454,44 @@ impl Host {
         self.closed.lock().expect("closed lock").clone()
     }
 
+    /// Whether the host process is neither marked closed nor already exited.
+    /// Never locks the pool slot.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        if self.closed_reason().is_some() {
+            return false;
+        }
+        let mut guard = self.child.lock().expect("child lock");
+        match guard.as_mut() {
+            Some(child) => !matches!(child.try_wait(), Ok(Some(_))),
+            None => false,
+        }
+    }
+
+    /// Whether any live session is currently attached to this host.
+    #[must_use]
+    pub fn has_active_sessions(&self) -> bool {
+        !self.sessions.lock().expect("sessions lock").is_empty()
+    }
+
+    /// Stops this host synchronously when no session is attached, so a stale
+    /// idle host (e.g. wedged or with an expired auth cookie) cannot linger
+    /// across the 2 s mux read tick before a replacement boots.
+    pub(crate) fn shutdown_if_idle(&self, reason: &str) -> bool {
+        if self.has_active_sessions() {
+            return false;
+        }
+        self.close(reason);
+        self.socket.send_close();
+        if let Some(stdin) = self.stdin.lock().expect("stdin lock").take() {
+            drop(stdin);
+        }
+        if let Some(mut child) = self.child.lock().expect("child lock").take() {
+            crate::process::stop(&mut child);
+        }
+        true
+    }
+
     #[must_use]
     pub fn stderr_tail(&self) -> String {
         String::from_utf8_lossy(&self.stderr_tail.lock().expect("stderr lock")).into_owned()
@@ -423,7 +499,7 @@ impl Host {
 
     /// Marks the host finished and tells every stream, which is how a session
     /// learns that its records are not coming.
-    fn close(&self, reason: &str) {
+    pub(crate) fn close(&self, reason: &str) {
         let mut closed = self.closed.lock().expect("closed lock");
         if closed.is_some() {
             return;
@@ -568,13 +644,25 @@ pub fn acquire(config: &HostConfig) -> Result<Arc<Host>, String> {
     acquire_with(config, Host::boot)
 }
 
+/// Same as [`acquire`], also reporting whether an existing host was reused.
+pub(crate) fn acquire_status(config: &HostConfig) -> Result<(Arc<Host>, bool), String> {
+    pool().acquire_status_with(
+        config.program.clone(),
+        Host::is_alive,
+        || Host::boot(config),
+        |host, slot| {
+            let _ = host.slot.set(slot);
+        },
+    )
+}
+
 fn acquire_with(
     config: &HostConfig,
     start: impl FnOnce(&HostConfig) -> Result<Arc<Host>, String>,
 ) -> Result<Arc<Host>, String> {
     pool().acquire_with(
         config.program.clone(),
-        |host| host.closed_reason().is_none(),
+        Host::is_alive,
         || start(config),
         |host, slot| {
             let _ = host.slot.set(slot);

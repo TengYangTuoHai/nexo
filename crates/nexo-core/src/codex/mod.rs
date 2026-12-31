@@ -701,9 +701,29 @@ impl Drop for CodexSession {
 }
 
 /// What Codex offers a thread that does not exist yet.
+///
+/// The resident `codex app-server` outlives individual threads. If a long-lived
+/// host exited right before or during the read, or wedged while idle with no
+/// active sessions, evict it and retry once on a fresh host rather than leaving
+/// every subsequent picker open stuck against the same broken process.
 pub fn offer(config: &HostConfig) -> Result<Vec<Value>, String> {
-    let host = host::acquire(config)?;
-    host.model_rows().map_err(|error| error.to_string())
+    let (host, reused) = host::acquire_status(config)?;
+    match host.model_rows() {
+        Ok(rows) => Ok(rows),
+        Err(RpcFailure::Closed(_)) if reused => {
+            host.close("the Codex host closed during catalog read");
+            drop(host);
+            let fresh = host::acquire(config)?;
+            fresh.model_rows().map_err(|error| error.to_string())
+        }
+        Err(RpcFailure::Timeout(_)) if reused && !host.has_active_sessions() => {
+            host.shutdown("the idle Codex host timed out during catalog read");
+            drop(host);
+            let fresh = host::acquire(config)?;
+            fresh.model_rows().map_err(|error| error.to_string())
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// A refused RPC is a known answer. A lost or timed-out answer must retain its

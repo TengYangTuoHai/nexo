@@ -254,9 +254,7 @@ impl AgySession {
         if let Err(err) = init_result {
             terminate_child(&rpc, &mut child, &closed);
             wake_poller(&subagent_wake);
-            let _ = subagent_poller.join();
-            let _ = reader.join();
-            let _ = stderr_reader.join();
+            join_handles_within([subagent_poller, reader, stderr_reader], crate::catalog::PROBE_STOP_WAIT);
             return Err(err);
         }
 
@@ -285,9 +283,7 @@ impl AgySession {
             Err(err) => {
                 terminate_child(&rpc, &mut child, &closed);
                 wake_poller(&subagent_wake);
-                let _ = subagent_poller.join();
-                let _ = reader.join();
-                let _ = stderr_reader.join();
+                join_handles_within([subagent_poller, reader, stderr_reader], crate::catalog::PROBE_STOP_WAIT);
                 return Err(err);
             }
         };
@@ -300,9 +296,7 @@ impl AgySession {
                 drop(session);
                 terminate_child(&rpc, &mut child, &closed);
                 wake_poller(&subagent_wake);
-                let _ = subagent_poller.join();
-                let _ = reader.join();
-                let _ = stderr_reader.join();
+                join_handles_within([subagent_poller, reader, stderr_reader], crate::catalog::PROBE_STOP_WAIT);
                 return Err("Antigravity opened a session without returning a sessionId".to_owned());
             }
             (session.session_id.clone(), requested, session.work_mode.clone())
@@ -803,7 +797,7 @@ impl Transport for AgySession {
         ] {
             let Some(handle) = slot else { continue };
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() || !wait_for_thread(handle, remaining) {
+            if remaining.is_zero() || !process::join_within(handle, remaining) {
                 break;
             }
         }
@@ -921,16 +915,18 @@ pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
                 CLOSE_TIMEOUT,
             );
         }
-        let catalog: Vec<Value> = translate::parse_catalog(&opened)
+        let mut catalog: Vec<Value> = translate::parse_catalog(&opened)
             .into_iter()
             .map(|row| row.value())
             .collect();
+        if catalog.is_empty() {
+            catalog = state.lock().expect("agy state").models_value();
+        }
         Ok(catalog)
     })();
 
     terminate_child(&rpc, &mut child, &closed);
-    let _ = reader.join();
-    let _ = stderr_reader.join();
+    join_handles_within([reader, stderr_reader], crate::catalog::PROBE_STOP_WAIT);
     result
 }
 
@@ -1314,16 +1310,17 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(stderr: R, rpc: Arc<RpcClient>)
         .expect("spawn agy stderr reader")
 }
 
-/// Waits for a thread to finish, but no longer than `timeout`. A thread still
-/// running at the deadline is detached, not taken back: its handle is dropped
-/// inside the helper, so the thread finishes on its own. `true` when it ended.
-fn wait_for_thread(handle: JoinHandle<()>, timeout: Duration) -> bool {
-    let (done, finished) = channel();
-    std::thread::spawn(move || {
-        let _ = handle.join();
-        let _ = done.send(());
-    });
-    finished.recv_timeout(timeout).is_ok()
+/// Waits for a batch of helper threads to exit within one shared deadline so a
+/// lingering grandchild holding stdout/stderr open cannot pin a catalog probe
+/// or failed startup forever.
+fn join_handles_within<const N: usize>(handles: [JoinHandle<()>; N], timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    for handle in handles {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() || !process::join_within(handle, remaining) {
+            break;
+        }
+    }
 }
 
 fn terminate_child(rpc: &RpcClient, child: &mut Child, closed: &AtomicBool) {

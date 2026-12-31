@@ -40,6 +40,38 @@ fn a_program_that_is_not_there_is_a_problem_string_and_not_a_panic() {
     assert!(!problem.is_empty(), "{problem}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_probe_whose_descendant_holds_stdout_open_returns_within_the_stop_bound() {
+    let scratch = Scratch::new("catalog-lingering-pipe");
+    // A scripted agent that spawns a detached child inheriting stdout (outside
+    // the parent's process group via setsid/nohup-style ignore or short sleep)
+    // and answers `get_available_models`. Even if a pipe holder outlives the
+    // probe's stop grace, the probe must return within PROBE_STOP_WAIT instead
+    // of blocking forever on `drain.join()`.
+    let script = scratch.write(
+        "pi-lingering",
+        r#"#!/bin/sh
+python3 -c 'import os, time; os.setsid(); time.sleep(15)' &
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  printf '{"id":"%s","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"fake","id":"m1","name":"Model One"}]}}\n' "$id"
+  exit 0
+done
+"#,
+    );
+    let started = std::time::Instant::now();
+    let rows = nexo_core::catalog::rpc_models(&script, "/bin:/usr/bin:/usr/local/bin", scratch.path())
+        .expect("probe answer");
+    let elapsed = started.elapsed();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], json!("m1"));
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "probe hung waiting on lingering stdout pipe: {elapsed:?}"
+    );
+}
+
 #[test]
 #[ignore = "needs an installed DeepSeek Harness with a working profile"]
 fn the_harness_answers_with_its_routes_and_compositions_without_a_thread() {

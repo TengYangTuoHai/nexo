@@ -18,6 +18,7 @@ mod worktrees;
 pub(crate) use attachments::{
     check_attachment_budget, files_of, images_of, prompt_text_with_files, stored_files_of,
 };
+pub(crate) use catalog::CatalogProbes;
 pub(crate) use parse::{
     agent_field, agent_preset_of, disposition_of, pi_text, prompt_of, prompt_record, str_field,
     string_list, thread_of,

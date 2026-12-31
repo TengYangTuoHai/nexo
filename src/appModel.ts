@@ -4,7 +4,7 @@
  * same state, so it lives here rather than in either one.
  */
 
-import { batch, Clipboard, computed, effect, Keyboard, signal } from "nsh";
+import { batch, Clipboard, computed, effect, Keyboard, signal, untracked } from "nsh";
 import { Menu } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
@@ -1061,7 +1061,36 @@ type ModelCatalogScope = {
   agent: AgentKind | null;
   threadId: string | null;
   workspace: string;
+  /** Incremented whenever an environment connects, reconnects, or replaces its
+   * store so a quick drop-and-reconnect never reuses a stale scope generation. */
+  connectionEpoch: number;
 };
+
+const catalogConnectionEpoch = signal<Record<EnvironmentId, number>>({});
+
+function bumpCatalogConnectionEpoch(environmentId: EnvironmentId): void {
+  catalogConnectionEpoch.update((current) => ({
+    ...current,
+    [environmentId]: (current[environmentId] ?? 0) + 1,
+  }));
+}
+
+function sameCatalogScope(
+  previous: ModelCatalogScope | null,
+  next: ModelCatalogScope | null,
+): boolean {
+  if (previous === next) return true;
+  if (previous === null || next === null) return false;
+  return (
+    previous.key === next.key &&
+    previous.daemon === next.daemon &&
+    previous.environment === next.environment &&
+    previous.agent === next.agent &&
+    previous.threadId === next.threadId &&
+    previous.workspace === next.workspace &&
+    previous.connectionEpoch === next.connectionEpoch
+  );
+}
 
 const modelCatalogScope = computed<ModelCatalogScope | null>(() => {
   const id = activeThreadId();
@@ -1077,6 +1106,7 @@ const modelCatalogScope = computed<ModelCatalogScope | null>(() => {
       agent: shell.agent,
       threadId: id,
       workspace: projectDirectory(),
+      connectionEpoch: catalogConnectionEpoch()[shell.environmentId] ?? 0,
     };
   }
   const environment = draftEnvironment();
@@ -1089,8 +1119,9 @@ const modelCatalogScope = computed<ModelCatalogScope | null>(() => {
     agent: null,
     threadId: null,
     workspace: projectDirectory(),
+    connectionEpoch: catalogConnectionEpoch()[environment] ?? 0,
   };
-});
+}, { equals: sameCatalogScope });
 
 /** The catalogs already read for the scope on screen, and the reads still in
  * flight. Keeping these per agent means a draft can warm its remembered agent
@@ -1098,6 +1129,7 @@ const modelCatalogScope = computed<ModelCatalogScope | null>(() => {
  * while the picker still fills the rest when it is opened. */
 let catalogScopeKey: string | null = null;
 let catalogScopeDaemon: DaemonCommands | null = null;
+let catalogScopeConnectionEpoch = -1;
 /** The machine whose answers the rows are. It survives leaving the scope: a composer
  * that comes back on another machine has to know whose rows it is still showing, and
  * between the two there may be a moment with no scope at all — the machine is still
@@ -1105,13 +1137,25 @@ let catalogScopeDaemon: DaemonCommands | null = null;
 let catalogEnvironment: EnvironmentId | null = null;
 let catalogScopeGeneration = 0;
 const catalogLoaded = new Set<AgentKind>();
+/** Agents already probed automatically in this scope, so a background effect
+ * never spins into a retry storm when an agent reports a problem or empty list;
+ * opening the picker or choosing its rail explicitly retries any unloaded agent. */
+const catalogPrefetched = new Set<AgentKind>();
 const catalogInFlight = new Map<AgentKind, Promise<boolean>>();
 const catalogCachesRead = new Set<AgentKind>();
 let catalogLevelsLoaded = false;
+let catalogLevelsPrefetched = false;
 let catalogLevelsInFlight: Promise<boolean> | null = null;
 
 function catalogScopeIsCurrent(scope: ModelCatalogScope, generation: number): boolean {
-  return generation === catalogScopeGeneration && modelCatalogScope()?.key === scope.key;
+  const current = untracked(modelCatalogScope);
+  return (
+    generation === catalogScopeGeneration &&
+    current !== null &&
+    current.key === scope.key &&
+    current.daemon === scope.daemon &&
+    current.connectionEpoch === scope.connectionEpoch
+  );
 }
 
 function enterCatalogScope(scope: ModelCatalogScope): number {
@@ -1120,15 +1164,22 @@ function enterCatalogScope(scope: ModelCatalogScope): number {
    * with other models installed. The rows of the machine that was on screen, and
    * its agents' problems, are not a head start there. */
   const otherMachine = catalogEnvironment !== null && catalogEnvironment !== scope.environment;
-  if (catalogScopeKey !== scope.key || catalogScopeDaemon !== scope.daemon) {
+  if (
+    catalogScopeKey !== scope.key ||
+    catalogScopeDaemon !== scope.daemon ||
+    catalogScopeConnectionEpoch !== scope.connectionEpoch
+  ) {
     catalogScopeKey = scope.key;
     catalogScopeDaemon = scope.daemon;
+    catalogScopeConnectionEpoch = scope.connectionEpoch;
     catalogEnvironment = scope.environment;
     ++catalogScopeGeneration;
     catalogLoaded.clear();
+    catalogPrefetched.clear();
     catalogInFlight.clear();
     catalogCachesRead.clear();
     catalogLevelsLoaded = false;
+    catalogLevelsPrefetched = false;
     catalogLevelsInFlight = null;
     /* The rows stay as a head start within one machine; only their loading state
      * belongs to the old screen. Another machine's rows go. */
@@ -1138,15 +1189,18 @@ function enterCatalogScope(scope: ModelCatalogScope): number {
   return catalogScopeGeneration;
 }
 
-function leaveCatalogScope(): void {
+export function leaveCatalogScope(): void {
   if (catalogScopeKey === null) return;
   catalogScopeKey = null;
   catalogScopeDaemon = null;
+  catalogScopeConnectionEpoch = -1;
   ++catalogScopeGeneration;
   catalogLoaded.clear();
+  catalogPrefetched.clear();
   catalogInFlight.clear();
   catalogCachesRead.clear();
   catalogLevelsLoaded = false;
+  catalogLevelsPrefetched = false;
   catalogLevelsInFlight = null;
   clearCatalogFetching();
 }
@@ -1156,16 +1210,20 @@ function leaveCatalogScope(): void {
 const catalogAgentEpoch = new Map<AgentKind, number>();
 
 /** Reads one agent's live catalog, joining a read already in flight for the same
- * scope. A catalog answered once per scope is not asked again; a failure leaves it
- * eligible for the next attempt. */
+ * scope. A non-empty catalog answered once per scope is not asked again; a
+ * failure or empty answer leaves it eligible for an explicit picker open or
+ * rail switch without looping automatic background prefetches. */
 function loadCatalogAgent(
   scope: ModelCatalogScope,
   generation: number,
   agent: AgentKind,
+  explicit = false,
 ): Promise<boolean> {
   const pending = catalogInFlight.get(agent);
   if (pending !== undefined) return pending;
   if (catalogLoaded.has(agent)) return Promise.resolve(true);
+  if (!explicit && catalogPrefetched.has(agent)) return Promise.resolve(false);
+  catalogPrefetched.add(agent);
 
   const agentEpoch = catalogAgentEpoch.get(agent) ?? 0;
   setCatalogFetching(agent, true);
@@ -1181,9 +1239,10 @@ function loadCatalogAgent(
       noteAvailableModels(agent, answer.data);
       syncRememberedModel(scope.environment, agent);
       focusModel(scope.threadId === null ? preferredModel(scope.environment) : currentShell()?.model ?? null);
-      /* An agent that answered with a problem is not cached as read: the next
-       * picker open retries it, while a successful empty list is an answer. */
-      if (catalogProblem(agent) !== null) return false;
+      /* An agent that answered with a problem — or transiently returned no
+       * models — is not marked loaded so the next picker open or rail switch
+       * retries it instead of keeping an empty list for the rest of the scope. */
+      if (catalogProblem(agent) !== null || catalogModels(agent).length === 0) return false;
       catalogLoaded.add(agent);
       return true;
     })
@@ -1195,7 +1254,12 @@ function loadCatalogAgent(
       return false;
     })
     .finally(() => {
-      if (catalogInFlight.get(agent) === loading) catalogInFlight.delete(agent);
+      if (catalogInFlight.get(agent) === loading) {
+        catalogInFlight.delete(agent);
+        if (generation === catalogScopeGeneration && (catalogAgentEpoch.get(agent) ?? 0) === agentEpoch) {
+          setCatalogFetching(agent, false);
+        }
+      }
     });
   catalogInFlight.set(agent, loading);
   return loading;
@@ -1217,9 +1281,12 @@ function syncRememberedModel(environment: EnvironmentId, agent: AgentKind): void
 function loadThreadThinkingLevels(
   scope: ModelCatalogScope,
   generation: number,
+  explicit = false,
 ): Promise<boolean> {
   if (catalogLevelsLoaded) return Promise.resolve(true);
   if (catalogLevelsInFlight !== null) return catalogLevelsInFlight;
+  if (!explicit && catalogLevelsPrefetched) return Promise.resolve(false);
+  catalogLevelsPrefetched = true;
   const threadId = scope.threadId;
   if (threadId === null) return Promise.resolve(false);
   const epoch = thinkingLevelsEpoch();
@@ -1279,6 +1346,7 @@ export function invalidateAgentCatalog(environmentId: EnvironmentId, agent: Agen
   if (catalogEnvironment !== environmentId) return;
   catalogAgentEpoch.set(agent, (catalogAgentEpoch.get(agent) ?? 0) + 1);
   catalogLoaded.delete(agent);
+  catalogPrefetched.delete(agent);
   catalogInFlight.delete(agent);
   catalogCachesRead.delete(agent);
   clearAgentCatalog(agent);
@@ -1286,75 +1354,136 @@ export function invalidateAgentCatalog(environmentId: EnvironmentId, agent: Agen
 
 /** The cache is a head start, not an answer: it fills the rail while the live read
  * is on its way and never empties rows the daemon already kept. */
+function readAgentCatalogCache(
+  scope: ModelCatalogScope,
+  generation: number,
+  agent: AgentKind,
+): void {
+  if (catalogCachesRead.has(agent) || catalogLoaded.has(agent)) return;
+  catalogCachesRead.add(agent);
+  void scope.daemon
+    .cachedCatalog(agent)
+    .then((answer) => {
+      if (!catalogScopeIsCurrent(scope, generation) || catalogLoaded.has(agent)) return;
+      noteCachedModels(agent, answer.data);
+      syncRememberedModel(scope.environment, agent);
+      focusModel(scope.threadId === null ? preferredModel(scope.environment) : currentShell()?.model ?? null);
+    })
+    /* A cache that cannot answer is not a failure to report: the live read is
+     * the one whose refusal the picker shows. */
+    .catch(() => {});
+}
+
 function readDraftCatalogCaches(scope: ModelCatalogScope, generation: number): void {
   for (const agent of enabledAgentKinds(scope.environment)) {
-    if (catalogCachesRead.has(agent)) continue;
-    catalogCachesRead.add(agent);
-    void scope.daemon
-      .cachedCatalog(agent)
-      .then((answer) => {
-        if (!catalogScopeIsCurrent(scope, generation) || catalogLoaded.has(agent)) return;
-        noteCachedModels(agent, answer.data);
-        syncRememberedModel(scope.environment, agent);
-        focusModel(preferredModel(scope.environment));
-      })
-      /* A cache that cannot answer is not a failure to report: the live read is
-       * the one whose refusal the picker shows. */
-      .catch(() => {});
+    readAgentCatalogCache(scope, generation, agent);
   }
 }
 
-function warmThreadCatalog(scope: ModelCatalogScope, generation: number): Promise<void> {
+function warmThreadCatalog(
+  scope: ModelCatalogScope,
+  generation: number,
+  explicit = false,
+): Promise<void> {
   const agent = scope.agent;
   if (agent === null) return Promise.resolve();
+  readAgentCatalogCache(scope, generation, agent);
   return Promise.all([
-    loadCatalogAgent(scope, generation, agent),
-    loadThreadThinkingLevels(scope, generation),
+    loadCatalogAgent(scope, generation, agent, explicit),
+    loadThreadThinkingLevels(scope, generation, explicit),
   ]).then(() => undefined);
 }
 
-function warmDraftAgent(scope: ModelCatalogScope, generation: number): Promise<void> {
+function warmDraftAgent(
+  scope: ModelCatalogScope,
+  generation: number,
+  explicit = false,
+): Promise<void> {
   readDraftCatalogCaches(scope, generation);
   const agent = preferredAgent(scope.environment);
   if (!isAgentEnabled(scope.environment, agent)) return Promise.resolve();
-  return loadCatalogAgent(scope, generation, agent).then(() => undefined);
+  return loadCatalogAgent(scope, generation, agent, explicit).then(() => undefined);
 }
 
-function warmDraftAgents(scope: ModelCatalogScope, generation: number): Promise<void> {
+function warmDraftAgents(
+  scope: ModelCatalogScope,
+  generation: number,
+  explicit = false,
+): Promise<void> {
   readDraftCatalogCaches(scope, generation);
   return Promise.all(
-    enabledAgentKinds(scope.environment).map((agent) => loadCatalogAgent(scope, generation, agent)),
+    enabledAgentKinds(scope.environment).map((agent) => loadCatalogAgent(scope, generation, agent, explicit)),
   ).then(() => undefined);
+}
+
+let catalogObserveSeq = 0;
+
+/** Tracks the reactive inputs that decide which catalog scope is on screen and
+ * schedules the prefetch in a microtask so signal writes (`fetching`, `catalogs`)
+ * never execute synchronously inside a reactive `effect`. */
+export function observeModelCatalog(active = true): void {
+  const seq = ++catalogObserveSeq;
+  if (!active) {
+    queueMicrotask(() => {
+      if (seq === catalogObserveSeq) leaveCatalogScope();
+    });
+    return;
+  }
+  const scope = modelCatalogScope();
+  if (scope !== null && scope.threadId === null) {
+    enabledAgentKinds(scope.environment);
+    preferredAgent(scope.environment);
+  }
+  queueMicrotask(() => {
+    if (seq === catalogObserveSeq) void prefetchModelCatalog();
+  });
 }
 
 /** Reads what the composer will need before the picker opens. A thread's own
  * agent is warmed with its session's levels. A draft reads every agent's cache and
  * the remembered agent's live catalog: the other live reads wait for the picker,
- * so choosing a project never competes with the prompt that creates its thread. */
+ * unless the picker is already open (e.g. a reconnect or project resolution landed
+ * while the user was looking at it). */
 export function prefetchModelCatalog(): Promise<void> {
-  const scope = modelCatalogScope();
+  const scope = untracked(modelCatalogScope);
   if (scope === null) {
     leaveCatalogScope();
     return Promise.resolve();
   }
   const generation = enterCatalogScope(scope);
+  const pickerOpen = untracked(modelMenuOpen);
   return scope.threadId === null
-    ? warmDraftAgent(scope, generation)
-    : warmThreadCatalog(scope, generation);
+    ? (pickerOpen
+        ? warmDraftAgents(scope, generation, true)
+        : warmDraftAgent(scope, generation, false))
+    : warmThreadCatalog(scope, generation, pickerOpen);
 }
 
 /** Opening the picker asks for every agent's live catalog on a draft. A scope
- * that was already warmed only fills the agents it had not read yet. */
+ * that was already warmed only fills the agents that have not succeeded with
+ * models yet. */
 export function prefetchModelCatalogForPicker(): Promise<void> {
-  const scope = modelCatalogScope();
+  const scope = untracked(modelCatalogScope);
   if (scope === null) {
     leaveCatalogScope();
     return Promise.resolve();
   }
   const generation = enterCatalogScope(scope);
   return scope.threadId === null
-    ? warmDraftAgents(scope, generation)
-    : warmThreadCatalog(scope, generation);
+    ? warmDraftAgents(scope, generation, true)
+    : warmThreadCatalog(scope, generation, true);
+}
+
+/** Ensures one agent's catalog is loaded (or retried if a previous read failed
+ * or returned empty) when the user selects its rail inside the picker. */
+export function ensureCatalogAgent(agent: AgentKind): Promise<void> {
+  const scope = untracked(modelCatalogScope);
+  if (scope === null) return Promise.resolve();
+  const generation = enterCatalogScope(scope);
+  if (scope.threadId !== null && scope.agent !== agent) return Promise.resolve();
+  if (scope.threadId === null && !isAgentEnabled(scope.environment, agent)) return Promise.resolve();
+  readAgentCatalogCache(scope, generation, agent);
+  return loadCatalogAgent(scope, generation, agent, true).then(() => undefined);
 }
 
 /** Orders answers for the picker's composition list: a late answer for a scope
@@ -2963,6 +3092,9 @@ export function startEnvironments(): void {
       void refreshProjects(environmentId).catch((error: unknown) => reportFailure("projects.list", error));
     },
     onState: (environmentId, state, detail) => {
+      if (state !== "live" && catalogEnvironment === environmentId) {
+        leaveCatalogScope();
+      }
       if (environmentId === LOCAL_ENVIRONMENT) {
         if (state === "down") {
           startupFailure.set(startupProblem({ message: detail }, stateDirectory()));
@@ -2971,6 +3103,7 @@ export function startEnvironments(): void {
         if (state === "live") startupFailure.set(null);
       }
       if (state === "live") {
+        bumpCatalogConnectionEpoch(environmentId);
         // A device with no environment of its own starts its next thread on the
         // first machine that answers.
         if (draftEnvironment() === "" || environmentSession(draftEnvironment()) === null) {
@@ -2990,6 +3123,11 @@ export function startEnvironments(): void {
     },
     onStoreChanged: (environmentId) => {
       clearAgentSettings(environmentId);
+      if (catalogEnvironment === environmentId) {
+        leaveCatalogScope();
+        resetCatalogs();
+      }
+      bumpCatalogConnectionEpoch(environmentId);
       forgetEnvironmentState(environmentId);
     },
     onResync: (environmentId, reason) => {

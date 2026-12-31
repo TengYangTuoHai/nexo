@@ -16,6 +16,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// What an agent offers a thread that does not exist yet.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,11 +77,21 @@ pub fn keep(path: &Path, program: &Path, catalog: &Catalog) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    // Write-then-rename, so a daemon that dies mid-write leaves the old file rather
-    // than a torn one for the next launch to trip over.
-    let temporary = path.with_extension("tmp");
+    // Write-then-rename through a unique temporary file, so concurrent probes
+    // for the same agent cannot truncate each other's temp file mid-rename and
+    // a daemon that dies mid-write leaves the old file intact.
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("agent-catalog");
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
     if std::fs::write(&temporary, bytes).is_ok() {
-        let _ = std::fs::rename(&temporary, path);
+        if std::fs::rename(&temporary, path).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+    } else {
+        let _ = std::fs::remove_file(&temporary);
     }
 }
 
@@ -157,5 +170,36 @@ mod tests {
 
         let read_back = read(&file, Path::new("/opt/bin/pi")).expect("the earlier catalog");
         assert!(!read_back.models.is_empty(), "an empty read emptied the cache");
+    }
+
+    #[test]
+    fn concurrent_keeps_never_leave_a_torn_cache() {
+        let dir = scratch("concurrent");
+        let file = dir.join("agent-catalog-pi.json");
+        let program = Path::new("/opt/bin/pi");
+        keep(&file, program, &catalog(None));
+
+        std::thread::scope(|scope| {
+            for writer in 0..6 {
+                let file = file.clone();
+                scope.spawn(move || {
+                    for iter in 0..40 {
+                        let entry = Catalog {
+                            models: vec![json!({
+                                "provider": "magpie",
+                                "id": format!("m-{writer}-{iter}"),
+                                "name": format!("Model {writer}-{iter}"),
+                            })],
+                            presets: None,
+                        };
+                        keep(&file, Path::new("/opt/bin/pi"), &entry);
+                        assert!(
+                            read(&file, Path::new("/opt/bin/pi")).is_some(),
+                            "concurrent write tore the cache file"
+                        );
+                    }
+                });
+            }
+        });
     }
 }

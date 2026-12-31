@@ -455,23 +455,11 @@ impl Bridge {
             if remaining.is_zero() {
                 break;
             }
-            if !wait_for_thread(reader, remaining) {
+            if !crate::process::join_within(reader, remaining) {
                 break;
             }
         }
     }
-}
-
-/// Waits for a thread to finish, but no longer than `timeout`. A thread still
-/// running at the deadline is detached, not taken back: its handle is dropped
-/// inside the helper, so the thread finishes on its own. `true` when it ended.
-fn wait_for_thread(handle: std::thread::JoinHandle<()>, timeout: Duration) -> bool {
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = handle.join();
-        let _ = done.send(());
-    });
-    finished.recv_timeout(timeout).is_ok()
 }
 
 impl std::fmt::Debug for Bridge {

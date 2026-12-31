@@ -27,7 +27,7 @@ import {
   draft,
   modelMenuOpen,
   noteCompletionWord,
-  prefetchModelCatalog,
+  observeModelCatalog,
   projectRepositories,
   refreshCommands,
   refreshWorkModes,
@@ -73,8 +73,7 @@ export function attachMobileShellLifecycle(options: {
   });
 
   effect(() => {
-    if (activeThreadId() === null && !options.draftOpen()) return;
-    void prefetchModelCatalog();
+    observeModelCatalog(activeThreadId() !== null || options.draftOpen());
   });
 
   effect(() => {

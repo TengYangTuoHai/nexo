@@ -4,7 +4,12 @@ import { t } from "nsh/i18n";
 import type { EnvironmentSession, RemoteEnvironment } from "../src/environments";
 import { httpMachineAddress, statusOf } from "../src/mobile/shared/machinesModel";
 import { createModelPickerModel } from "../src/mobile/shared/modelPickerModel";
-import { noteAvailableModels, type CatalogModel } from "../src/modelCatalog";
+import {
+  clearCatalogFetching,
+  noteAvailableModels,
+  setCatalogFetching,
+  type CatalogModel,
+} from "../src/modelCatalog";
 
 const PI_MODEL: CatalogModel = {
   agent: "pi",
@@ -83,4 +88,33 @@ test("httpMachineAddress hides default TLS/HTTP ports for relay hosts and keeps 
   expect(httpMachineAddress({ ...base, target: "http:env-1", transport: "http", host: "192.168.1.20", port: 60682 })).toBe(
     "192.168.1.20:60682",
   );
+});
+
+test("mobile picker reports loading per rail and retries unloaded agents on rail switch", () => {
+  clearCatalogFetching();
+  noteAvailableModels("pi", { models: [], problem: "pi unavailable" });
+  setCatalogFetching("agy", true);
+
+  const inspected: string[] = [];
+  const picker = createModelPickerModel({
+    agent: "pi",
+    hasThread: false,
+    current: null,
+    onPickModel: () => {},
+    onPickLevel: () => {},
+    onInspectAgent: (agent) => inspected.push(agent),
+  });
+
+  /* Another agent (`agy`) still fetching must not hide `pi`'s finished problem. */
+  expect(picker.railFetching()).toBe(false);
+  expect(picker.emptyMessage()).toBe("pi unavailable");
+
+  picker.selectRail("agy");
+  expect(inspected).toEqual(["agy"]);
+  expect(picker.railFetching()).toBe(true);
+  expect(picker.emptyMessage()).toBe(t("mobile.loadingModels"));
+
+  picker.selectRail("favorites");
+  expect(inspected).toEqual(["agy"]);
+  clearCatalogFetching();
 });

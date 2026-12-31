@@ -193,7 +193,8 @@ import {
   threadLoading,
   openThread,
   closeModelPicker,
-  prefetchModelCatalog,
+  ensureCatalogAgent,
+  observeModelCatalog,
   threadWorkMode,
   refreshWorkModes,
   pickWorkMode,
@@ -364,7 +365,7 @@ function DesktopShell() {
    * agent's cache and the remembered agent's live catalog, because the pick is
    * what chooses the thread's agent. */
   effect(() => {
-    void prefetchModelCatalog();
+    observeModelCatalog();
   });
 
   /* The work-mode chip labels itself from the agent's catalog, not from the id on
@@ -856,6 +857,7 @@ function DesktopShell() {
             currentLevel={composerThinkingLevel()}
             onPickModel={pickModel}
             onPickLevel={pickThinkingLevel}
+            onInspectAgent={(agent) => void ensureCatalogAgent(agent)}
             agentPreset={agentPresetChoice}
             onPickAgentPreset={pickAgentPreset}
             workMode={threadWorkMode}

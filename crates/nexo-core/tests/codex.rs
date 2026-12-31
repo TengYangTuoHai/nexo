@@ -123,6 +123,59 @@ fn the_catalog_is_the_hosts_rows_without_hidden_ones() {
     assert_eq!(row["levels"], json!(["none", "low", "high"]));
 }
 
+#[cfg(unix)]
+#[test]
+fn offer_recovers_when_a_reused_resident_host_exits_mid_read() {
+    let scratch = Scratch::new("codex-offer-recovery");
+    let counter = scratch.path().join("boots");
+    // Boot #1 answers initialize + first catalog read, then exits as soon as it
+    // receives the next `modelProvider/list` (simulating a long-running server
+    // dying right when a later picker open reuses it). Boot #2 serves normally.
+    let script = scratch.write(
+        "codex-flaky",
+        &format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+counter_path = {counter:?}
+boot = 1
+if os.path.exists(counter_path):
+    boot = int(open(counter_path).read().strip() or "0") + 1
+open(counter_path, "w").write(str(boot))
+served_catalog = False
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"userAgent": "flaky"}}}}), flush=True)
+    elif method == "modelProvider/list":
+        if boot == 1 and served_catalog:
+            sys.exit(1)
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"defaultProviderId": "fake"}}}}), flush=True)
+    elif method == "model/list":
+        served_catalog = True
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"data": [{{"id": f"m-boot-{{boot}}", "displayName": f"Model {{boot}}", "supportedReasoningEfforts": [{{"reasoningEffort": "high"}}]}}]}}}}), flush=True)
+"#,
+            counter = counter.to_string_lossy(),
+        ),
+    );
+    let config = HostConfig {
+        program: script,
+        path: std::env::var("PATH").unwrap_or_default(),
+    };
+    let first = nexo_core::codex::offer(&config).expect("first catalog");
+    assert_eq!(first[0]["id"], json!("m-boot-1"));
+
+    // Second offer reuses boot #1, which exits immediately on modelProvider/list;
+    // offer() must transparently evict the dead host, boot #2, and succeed.
+    let recovered = nexo_core::codex::offer(&config).expect("recovered catalog");
+    assert_eq!(recovered[0]["id"], json!("m-boot-2"));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "2");
+}
+
 #[test]
 fn a_turn_streams_and_settles() {
     let (session, records) = open();

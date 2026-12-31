@@ -783,7 +783,7 @@ impl ClaudeSession {
                 // The process and the reader that is already running would outlive
                 // a start that never happens.
                 session.close();
-                session.join();
+                session.join_within(crate::catalog::PROBE_STOP_WAIT);
                 return Err(format!(
                     "{DISPLAY_NAME}'s stderr reader could not start: {error}"
                 ));
@@ -803,7 +803,7 @@ impl ClaudeSession {
             Ok(value) => value,
             Err(problem) => {
                 session.close();
-                session.join();
+                session.join_within(crate::catalog::PROBE_STOP_WAIT);
                 return Err(format!("{DISPLAY_NAME} did not initialize: {problem}"));
             }
         };
@@ -1902,11 +1902,12 @@ fn canonical_permission_mode(mode: &str) -> &str {
 pub fn models(config: &ClaudeConfig) -> Result<Vec<Value>, String> {
     let mut probe = config.clone();
     probe.persist_session = false;
-    let (session, _records) =
-        ClaudeSession::start_with_timeout(&probe, 0, crate::catalog::PROBE_TIMEOUT)?;
+    let (session, records) =
+        ClaudeSession::start_with_timeout(&probe, 0, INITIALIZE_TIMEOUT)?;
     let models = session.models();
+    drop(records);
     session.close();
-    session.join();
+    session.join_within(crate::catalog::PROBE_STOP_WAIT);
     Ok(models)
 }
 

@@ -61,6 +61,7 @@ export type IosModelPickerSheetProps = {
   currentLevel: string | null;
   onPickModel: (model: CatalogModel) => void;
   onPickLevel: (level: string) => void;
+  onInspectAgent?: (agent: AgentKind) => void;
   agentPreset: () => AgentPresetChoice | null;
   onPickAgentPreset: (preset: string) => void;
   workMode: () => PermissionMode;
@@ -72,7 +73,7 @@ export type IosModelPickerSheetProps = {
 export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
   const insets = safeAreaInsets();
   const model = createModelPickerModel(props);
-  const { page, query, rail, visibleAgents, rows, routeInViewIsCurrent, pickLevel, thinkingLevels, emptyMessage, sectionTitle, supportingLabel, currentModelLabel, title } = model;
+  const { page, query, rail, selectRail, visibleAgents, rows, routeInViewIsCurrent, pickLevel, thinkingLevels, emptyMessage, sectionTitle, supportingLabel, currentModelLabel, title } = model;
 
   const subtitle = (): string | undefined => {
     if (page() !== "models") return undefined;
@@ -138,7 +139,7 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                   selected={rail() === "favorites"}
                   onPress={() => {
                     hapticSelection();
-                    rail.set("favorites");
+                    selectRail("favorites");
                   }}
                   icon={<Icon src={starIcon} size={14} tint={rail() === "favorites" ? c().accent : c().muted} />}
                 />
@@ -153,7 +154,7 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                         selected={active()}
                         onPress={() => {
                           hapticSelection();
-                          rail.set(agent());
+                          selectRail(agent());
                         }}
                         icon={<Icon src={mark.src} size={14} tint={mark.tint ?? null} />}
                       />

@@ -23,7 +23,7 @@
  * model the new machine may not have.
  */
 
-import { signal } from "nsh";
+import { signal, untracked } from "nsh";
 import { favoriteKey, modelFavorites } from "./modelFavorites";
 import type { AgentKind } from "./protocol";
 
@@ -127,15 +127,21 @@ export function declaredLevels(model: ModelRef | null): string[] | null {
   return row === undefined ? (model.levels ?? null) : row.levels;
 }
 
-/** Whether any catalog request is still running, which is what makes an empty list
- * read as "loading" rather than "nothing to show". */
-export function catalogFetching(): boolean {
-  return fetching().length > 0;
+/** Whether a catalog request is still running — for one agent when named, or
+ * for any agent when omitted/null — which is what makes an empty list read as
+ * "loading" rather than "nothing to show". */
+export function catalogFetching(agent?: AgentKind | null): boolean {
+  const active = fetching();
+  if (agent === undefined || agent === null) return active.length > 0;
+  return active.includes(agent);
 }
 
 export function setCatalogFetching(agent: AgentKind, active: boolean): void {
-  const current = fetching();
+  /* Read untracked so callers running inside a prefetch effect never subscribe
+   * that effect to `fetching()` and spin into a retry storm when a read ends. */
+  const current = untracked(fetching);
   const next = active ? [...current.filter((entry) => entry !== agent), agent] : current.filter((entry) => entry !== agent);
+  if (next.length === current.length && next.every((entry, index) => entry === current[index])) return;
   fetching.set(next.length === 0 ? [] : next);
 }
 
@@ -143,6 +149,7 @@ export function setCatalogFetching(agent: AgentKind, active: boolean): void {
  * scope. The rows stay: a previous answer is still useful while the new scope is
  * read, but no old request may keep the new sheet saying it is loading. */
 export function clearCatalogFetching(): void {
+  if (untracked(fetching).length === 0) return;
   fetching.set([]);
 }
 
@@ -189,8 +196,8 @@ function readProblem(raw: unknown): string | null {
  * to an older list. */
 export function noteAvailableModels(agent: AgentKind, raw: unknown): void {
   setCatalogFetching(agent, false);
-  catalogs.set({ ...catalogs(), [agent]: readModels(agent, raw) });
-  problems.set({ ...problems(), [agent]: readProblem(raw) });
+  catalogs.set({ ...untracked(catalogs), [agent]: readModels(agent, raw) });
+  problems.set({ ...untracked(problems), [agent]: readProblem(raw) });
 }
 
 /** Folds a `cacheOnly` answer: only the rows it carries, and only if it carries
@@ -203,15 +210,15 @@ export function noteAvailableModels(agent: AgentKind, raw: unknown): void {
 export function noteCachedModels(agent: AgentKind, raw: unknown): void {
   const models = readModels(agent, raw);
   if (models.length === 0) return;
-  catalogs.set({ ...catalogs(), [agent]: models });
+  catalogs.set({ ...untracked(catalogs), [agent]: models });
 }
 
 /** Forgets one agent's rows and problem, e.g. after its binary path changed or
  * it was disabled in Settings. */
 export function clearAgentCatalog(agent: AgentKind): void {
   setCatalogFetching(agent, false);
-  catalogs.set({ ...catalogs(), [agent]: [] });
-  problems.set({ ...problems(), [agent]: null });
+  catalogs.set({ ...untracked(catalogs), [agent]: [] });
+  problems.set({ ...untracked(problems), [agent]: null });
 }
 
 /** Forgets every agent's rows and problem. The catalogs are one daemon's answer

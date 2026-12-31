@@ -7,7 +7,95 @@ use nexo_core::bridge::BridgeConfig;
 use nexo_proto::entities::{AgentKind, WorkModeOption, work_mode_for_agent};
 use nexo_proto::envelope::Request;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+
+type CatalogProbeKey = (&'static str, PathBuf, PathBuf);
+
+struct PendingCatalogProbe {
+    result: Mutex<Option<Value>>,
+    done: Condvar,
+}
+
+/// Coalesces simultaneously in-flight live catalog probes for the same agent,
+/// executable, and checkout while keeping sequential reads fresh.
+#[derive(Default)]
+pub(crate) struct CatalogProbes {
+    in_flight: Mutex<HashMap<CatalogProbeKey, Arc<PendingCatalogProbe>>>,
+}
+
+impl CatalogProbes {
+    fn run(&self, key: CatalogProbeKey, probe: impl FnOnce() -> Value) -> Value {
+        let (entry, is_leader) = {
+            let mut map = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(existing) = map.get(&key) {
+                (Arc::clone(existing), false)
+            } else {
+                let fresh = Arc::new(PendingCatalogProbe {
+                    result: Mutex::new(None),
+                    done: Condvar::new(),
+                });
+                map.insert(key.clone(), Arc::clone(&fresh));
+                (fresh, true)
+            }
+        };
+
+        if !is_leader {
+            let mut guard = entry.result.lock().unwrap_or_else(|p| p.into_inner());
+            while guard.is_none() {
+                guard = entry.done.wait(guard).unwrap_or_else(|p| p.into_inner());
+            }
+            return guard.clone().expect("leader stored a catalog answer");
+        }
+
+        struct LeaderGuard<'a> {
+            probes: &'a CatalogProbes,
+            key: CatalogProbeKey,
+            entry: Arc<PendingCatalogProbe>,
+            completed: bool,
+        }
+        impl Drop for LeaderGuard<'_> {
+            fn drop(&mut self) {
+                self.probes
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&self.key);
+                if !self.completed {
+                    let mut guard = self.entry.result.lock().unwrap_or_else(|p| p.into_inner());
+                    if guard.is_none() {
+                        *guard = Some(json!({
+                            "models": Vec::<Value>::new(),
+                            "problem": "the catalog probe stopped unexpectedly",
+                        }));
+                    }
+                    self.entry.done.notify_all();
+                }
+            }
+        }
+
+        let mut guard = LeaderGuard {
+            probes: self,
+            key,
+            entry: Arc::clone(&entry),
+            completed: false,
+        };
+        let answer = probe();
+        // Remove before waking waiters so an immediate retry starts a fresh probe.
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&guard.key);
+        {
+            let mut result = entry.result.lock().unwrap_or_else(|p| p.into_inner());
+            *result = Some(answer.clone());
+            guard.completed = true;
+            entry.done.notify_all();
+        }
+        answer
+    }
+}
 
 impl Service {
     /// Names (or clears) the Pi program the daemon starts.
@@ -363,91 +451,102 @@ impl Service {
         let cwd = workspace
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
+            .or_else(|| std::env::current_dir().ok().filter(|path| path.is_dir()))
             .unwrap_or_else(|| PathBuf::from("/"));
-        let live = match agent {
-            AgentKind::Pi | AgentKind::Omp => {
-                nexo_core::catalog::rpc_models(&launch.program, &launch.path, &cwd).map(|models| {
-                    nexo_core::catalog_cache::Catalog {
+        let probe_cwd = match agent {
+            AgentKind::Dsh | AgentKind::Codex => PathBuf::new(),
+            _ => cwd.clone(),
+        };
+        let key = (agent.as_str(), launch.program.clone(), probe_cwd);
+        self.catalog_probes.run(key, || {
+            let live = match agent {
+                AgentKind::Pi | AgentKind::Omp => {
+                    nexo_core::catalog::rpc_models(&launch.program, &launch.path, &cwd).map(
+                        |models| nexo_core::catalog_cache::Catalog {
+                            models,
+                            presets: None,
+                        },
+                    )
+                }
+                AgentKind::Ei => {
+                    let settings = std::env::temp_dir().join(format!(
+                        "nexo-ei-catalog-{}-{}.json",
+                        std::process::id(),
+                        uuid::Uuid::new_v4()
+                    ));
+                    let result = nexo_core::catalog::rpc_models_config(BridgeConfig {
+                        program: launch.program.clone(),
+                        path: launch.path.clone(),
+                        cwd: cwd.clone(),
+                        args: vec!["--rpc".to_owned(), "--no-session".to_owned()],
+                        extra_env: vec![(
+                            "EI_SETTINGS_FILE".to_owned(),
+                            settings.to_string_lossy().into_owned(),
+                        )],
+                        translate: nexo_core::bridge::passthrough,
+                    })
+                    .map(|models| nexo_core::catalog_cache::Catalog {
                         models,
                         presets: None,
-                    }
-                })
-            }
-            AgentKind::Ei => {
-                let settings = std::env::temp_dir().join(format!(
-                    "nexo-ei-catalog-{}-{}.json",
-                    std::process::id(),
-                    uuid::Uuid::new_v4()
-                ));
-                let result = nexo_core::catalog::rpc_models_config(BridgeConfig {
+                    });
+                    let _ = std::fs::remove_file(settings);
+                    result
+                }
+                AgentKind::Dsh => {
+                    nexo_core::dshweb::offer(&nexo_core::dshweb::host::HostConfig {
+                        program: launch.program.clone(),
+                        path: launch.path.clone(),
+                    })
+                    .map(|offer| nexo_core::catalog_cache::Catalog {
+                        models: offer.models,
+                        presets: Some(offer.presets),
+                    })
+                }
+                AgentKind::Codex => {
+                    nexo_core::codex::offer(&nexo_core::codex::host::HostConfig {
+                        program: launch.program.clone(),
+                        path: launch.path.clone(),
+                    })
+                    .map(|models| nexo_core::catalog_cache::Catalog {
+                        models,
+                        presets: None,
+                    })
+                }
+                AgentKind::Claude => nexo_core::claude::models(&nexo_core::claude::ClaudeConfig {
                     program: launch.program.clone(),
                     path: launch.path.clone(),
                     cwd: cwd.clone(),
-                    args: vec!["--rpc".to_owned(), "--no-session".to_owned()],
-                    extra_env: vec![(
-                        "EI_SETTINGS_FILE".to_owned(),
-                        settings.to_string_lossy().into_owned(),
-                    )],
-                    translate: nexo_core::bridge::passthrough,
+                    work_mode: work_mode_for_agent(AgentKind::Claude),
+                    resume_session: None,
+                    // A catalog read must leave no session behind.
+                    persist_session: false,
                 })
                 .map(|models| nexo_core::catalog_cache::Catalog {
                     models,
                     presets: None,
-                });
-                let _ = std::fs::remove_file(settings);
-                result
+                }),
+                AgentKind::Agy => nexo_core::agy::models(&nexo_core::agy::AgyConfig {
+                    program: launch.program.clone(),
+                    path: launch.path.clone(),
+                    cwd: cwd.clone(),
+                    work_mode: work_mode_for_agent(AgentKind::Agy),
+                    resume_session: None,
+                })
+                .map(|models| nexo_core::catalog_cache::Catalog {
+                    models,
+                    presets: None,
+                }),
+            };
+            match live {
+                Ok(catalog) => {
+                    // The next picker may open when the agent is gone: what it said is
+                    // worth keeping, and a read that answered nothing is not.
+                    nexo_core::catalog_cache::keep(&kept_at, &launch.program, &catalog);
+                    catalog_answer(&catalog)
+                }
+                Err(problem) => json!({ "models": Vec::<Value>::new(), "problem": problem }),
             }
-            AgentKind::Dsh => nexo_core::dshweb::offer(&nexo_core::dshweb::host::HostConfig {
-                program: launch.program.clone(),
-                path: launch.path.clone(),
-            })
-            .map(|offer| nexo_core::catalog_cache::Catalog {
-                models: offer.models,
-                presets: Some(offer.presets),
-            }),
-            AgentKind::Codex => nexo_core::codex::offer(&nexo_core::codex::host::HostConfig {
-                program: launch.program.clone(),
-                path: launch.path.clone(),
-            })
-            .map(|models| nexo_core::catalog_cache::Catalog {
-                models,
-                presets: None,
-            }),
-            AgentKind::Claude => nexo_core::claude::models(&nexo_core::claude::ClaudeConfig {
-                program: launch.program.clone(),
-                path: launch.path.clone(),
-                cwd: cwd.clone(),
-                work_mode: work_mode_for_agent(AgentKind::Claude),
-                resume_session: None,
-                // A catalog read must leave no session behind.
-                persist_session: false,
-            })
-            .map(|models| nexo_core::catalog_cache::Catalog {
-                models,
-                presets: None,
-            }),
-            AgentKind::Agy => nexo_core::agy::models(&nexo_core::agy::AgyConfig {
-                program: launch.program.clone(),
-                path: launch.path.clone(),
-                cwd: cwd.clone(),
-                work_mode: work_mode_for_agent(AgentKind::Agy),
-                resume_session: None,
-            })
-            .map(|models| nexo_core::catalog_cache::Catalog {
-                models,
-                presets: None,
-            }),
-        };
-        match live {
-            Ok(catalog) => {
-                // The next picker may open when the agent is gone: what it said is
-                // worth keeping, and a read that answered nothing is not.
-                nexo_core::catalog_cache::keep(&kept_at, &launch.program, &catalog);
-                catalog_answer(&catalog)
-            }
-            Err(problem) => json!({ "models": Vec::<Value>::new(), "problem": problem }),
-        }
+        })
     }
 
     /// Where this daemon keeps what an agent last offered. Beside the store, so a

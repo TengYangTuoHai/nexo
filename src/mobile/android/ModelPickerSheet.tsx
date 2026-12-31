@@ -24,7 +24,6 @@ import {
   type AgentPresetChoice,
 } from "../../agentPresets";
 import {
-  catalogFetching,
   thinkingLevelLabel,
   type CatalogModel,
   type RailKind,
@@ -66,6 +65,7 @@ export type AndroidModelPickerSheetProps = {
   currentLevel: string | null;
   onPickModel: (model: CatalogModel) => void;
   onPickLevel: (level: string) => void;
+  onInspectAgent?: (agent: AgentKind) => void;
   agentPreset: () => AgentPresetChoice | null;
   onPickAgentPreset: (preset: string) => void;
   workMode: () => PermissionMode;
@@ -82,6 +82,8 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
     page,
     query,
     rail,
+    selectRail,
+    railFetching,
     visibleAgents,
     rows,
     routeInViewIsCurrent,
@@ -246,7 +248,7 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
                     testID="model-source-favorites"
                     label={t("model.favorites")}
                     selected={rail() === "favorites"}
-                    onPress={() => rail.set("favorites")}
+                    onPress={() => selectRail("favorites")}
                     icon={<Icon src={starIcon} size={15} tint={rail() === "favorites" ? m3.onSecondaryContainer : m3.onSurfaceVariant} />}
                   />
                 </View>
@@ -260,7 +262,7 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
                           testID={`model-source-${agent()}`}
                           label={agentName(agent())}
                           selected={active()}
-                          onPress={() => rail.set(agent())}
+                          onPress={() => selectRail(agent())}
                           icon={<Icon src={mark.src} size={15} tint={mark.tint ?? null} />}
                         />
                       </View>
@@ -323,7 +325,7 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
 
                 <M3Section title={sectionTitle()} surface="container">
                   {rows().length === 0 ? (
-                    railProblem() !== null ? (
+                    !railFetching() && railProblem() !== null ? (
                       <View style={{ padding: 12 }}>
                         <M3Banner tone="error" message={railProblem() ?? ""} />
                       </View>
@@ -337,7 +339,7 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
                           gap: 10,
                         }}
                       >
-                        {catalogFetching() ? <WorkingSpinner size={16} tint={m3.primary} /> : null}
+                        {railFetching() ? <WorkingSpinner size={16} tint={m3.primary} /> : null}
                         <M3Text size={14} color={m3.onSurfaceVariant} lines={4} style={{ flexShrink: 1, textAlign: "center" }}>
                           {emptyMessage()}
                         </M3Text>

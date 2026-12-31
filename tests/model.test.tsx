@@ -1,4 +1,5 @@
 import { describe, expect, test } from "nsh/test";
+import { effect, signal } from "nsh";
 import {
   availableModels,
   availableThinkingLevels,
@@ -6,6 +7,7 @@ import {
   catalogModels,
   catalogProblem,
   catalogSources,
+  clearCatalogFetching,
   declaredLevels,
   filterModels,
   noteAvailableModels,
@@ -211,4 +213,36 @@ test("a thinking-levels answer from before a switch is dropped", () => {
   expect(availableThinkingLevels()).toEqual([]);
   noteThinkingLevels({ levels: ["high"] });
   expect(availableThinkingLevels()).toEqual(["high"]);
+});
+
+describe("Per-agent catalog fetching state", () => {
+  test("catalogFetching can be checked per agent without letting one slow agent mask another", () => {
+    clearCatalogFetching();
+    setCatalogFetching("agy", true);
+    expect(catalogFetching()).toBe(true);
+    expect(catalogFetching("agy")).toBe(true);
+    expect(catalogFetching("pi")).toBe(false);
+
+    setCatalogFetching("agy", false);
+    expect(catalogFetching()).toBe(false);
+    expect(catalogFetching("agy")).toBe(false);
+  });
+
+  test("updating fetching state inside an effect does not subscribe that effect to fetching()", () => {
+    clearCatalogFetching();
+    const trigger = signal(0);
+    let active = true;
+    let runs = 0;
+    effect(() => {
+      trigger();
+      if (!active) return;
+      runs += 1;
+      setCatalogFetching("pi", true);
+    });
+    expect(runs).toBe(1);
+    setCatalogFetching("pi", false);
+    expect(runs).toBe(1);
+    active = false;
+    clearCatalogFetching();
+  });
 });
