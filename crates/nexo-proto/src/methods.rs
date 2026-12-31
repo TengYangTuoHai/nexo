@@ -114,6 +114,12 @@ pub enum Method {
     /// ask for): the daemon reads it instead, and answers the same way it answers a
     /// tool call's reference.
     ThreadsImageFile,
+    /// One file a Markdown link named, read by the daemon for in-app preview.
+    /// Relative paths resolve against the thread's workspace, `~/` expands against
+    /// the daemon's home directory, and the answer classifies the entry as text,
+    /// image, binary or directory so desktop, remote and mobile clients share one
+    /// read path.
+    ThreadsReadFile,
     ThreadsSearchMessages,
     ThreadsSearchMessage,
     /// The token-usage history this daemon has recorded, optionally limited to a
@@ -178,7 +184,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 82] = [
+pub const METHODS: [Method; 83] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -223,6 +229,7 @@ pub const METHODS: [Method; 82] = [
     Method::ThreadsMessages,
     Method::ThreadsImage,
     Method::ThreadsImageFile,
+    Method::ThreadsReadFile,
     Method::ThreadsSearchMessages,
     Method::ThreadsSearchMessage,
     Method::UsageList,
@@ -311,6 +318,7 @@ impl Method {
             Method::ThreadsMessages => "threads.messages",
             Method::ThreadsImage => "threads.image",
             Method::ThreadsImageFile => "threads.imageFile",
+            Method::ThreadsReadFile => "threads.readFile",
             Method::ThreadsSearchMessages => "threads.searchMessages",
             Method::ThreadsSearchMessage => "threads.searchMessage",
             Method::UsageList => "usage.list",
@@ -364,6 +372,7 @@ impl Method {
                 | Method::ThreadsMessages
                 | Method::ThreadsImage
                 | Method::ThreadsImageFile
+                | Method::ThreadsReadFile
                 | Method::ThreadsSearchMessages
                 | Method::ThreadsSearchMessage
                 | Method::UsageList
@@ -481,6 +490,7 @@ impl FromStr for Method {
             "threads.messages" => Ok(Method::ThreadsMessages),
             "threads.image" => Ok(Method::ThreadsImage),
             "threads.imageFile" => Ok(Method::ThreadsImageFile),
+            "threads.readFile" => Ok(Method::ThreadsReadFile),
             "threads.searchMessages" => Ok(Method::ThreadsSearchMessages),
             "threads.searchMessage" => Ok(Method::ThreadsSearchMessage),
             "usage.list" => Ok(Method::UsageList),

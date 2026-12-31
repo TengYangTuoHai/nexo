@@ -3,7 +3,9 @@
 use crate::Service;
 use crate::error::ServiceError;
 use base64::Engine as _;
-use nexo_proto::entities::{CallImage, ImageFile, PromptFile, PromptImage, StoredFile};
+use nexo_proto::entities::{
+    CallImage, ImageFile, PromptFile, PromptImage, StoredFile, ThreadFile, ThreadFileKind,
+};
 use nexo_proto::{
     MAX_FRAME_BYTES, MAX_PROMPT_ATTACHMENT_BYTES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILES,
     MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES,
@@ -14,11 +16,16 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// The most image bytes one `threads.imageFile` answer carries: base64 spends
-/// four bytes on every three, and the envelope has to fit in the frame around
-/// them. A file past it is refused before it is read, so the daemon does not hold
-/// a picture no socket can send.
+/// The most image bytes one `threads.imageFile` or `threads.readFile` answer
+/// carries: base64 spends four bytes on every three, and the envelope has to fit
+/// in the frame around them. A file past it is refused before it is read, so the
+/// daemon does not hold a picture no socket can send.
 const MAX_IMAGE_FILE_BYTES: u64 = (MAX_FRAME_BYTES as u64 - 16 * 1024) / 4 * 3;
+
+/// The most UTF-8 bytes one `threads.readFile` text preview returns. Larger text
+/// files are capped to this prefix (trimmed to a valid UTF-8 boundary) with
+/// `truncated: true`, keeping previews fast over SSH, LAN and relay links.
+const MAX_TEXT_FILE_BYTES: u64 = 512 * 1024;
 
 /// What Pi can be shown. Its `ImageContent` carries these four; anything else
 /// fails the whole turn rather than the one attachment, so it is refused here.
@@ -123,6 +130,51 @@ impl Service {
         })
     }
 
+    /// Resolves a Markdown path against a thread: expands a leading `~/`, resolves
+    /// relative paths against the thread's workspace, canonicalizes the target,
+    /// and also returns the canonical workspace when known so callers can derive
+    /// a workspace-relative display path.
+    fn resolve_thread_path(
+        &self,
+        thread_id: &str,
+        path: &str,
+    ) -> Result<(PathBuf, Option<PathBuf>), ServiceError> {
+        if path.is_empty() || path.contains('\0') {
+            return Err(ServiceError::BadRequest("a file read needs a path".to_owned()));
+        }
+        let shell = self
+            .store
+            .thread(thread_id)?
+            .filter(|shell| !shell.is_deleted())
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+        let expanded = expand_tilde(path)?;
+        let workspace_result = self.workspace_for(&shell);
+        let workspace = workspace_result
+            .as_ref()
+            .ok()
+            .and_then(|root| fs::canonicalize(root).ok());
+        let candidate = if expanded.is_absolute() {
+            expanded
+        } else {
+            let root = match workspace_result {
+                Ok(root) => root,
+                // A thread that has not been given a place to run has no directory
+                // a relative destination could mean.
+                Err(ServiceError::Runtime(nexo_core::runtime::RuntimeError::NotStarted)) => {
+                    return Err(ServiceError::BadRequest(format!(
+                        "{path:?} is relative and this thread has no workspace yet"
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
+            root.join(expanded)
+        };
+        let file = fs::canonicalize(&candidate).map_err(|error| {
+            ServiceError::NotFound(format!("{}: {error}", candidate.display()))
+        })?;
+        Ok((file, workspace))
+    }
+
     /// The bytes of one image file a reply named by path.
     ///
     /// A read, like `call_image`: a window asks when the picture is drawn and
@@ -139,36 +191,7 @@ impl Service {
         thread_id: &str,
         path: &str,
     ) -> Result<ImageFile, ServiceError> {
-        if path.is_empty() || path.contains('\0') {
-            return Err(ServiceError::BadRequest(
-                "an image file needs a path".to_owned(),
-            ));
-        }
-        let shell = self
-            .store
-            .thread(thread_id)?
-            .filter(|shell| !shell.is_deleted())
-            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
-        let named = Path::new(path);
-        let candidate = if named.is_absolute() {
-            named.to_path_buf()
-        } else {
-            let workspace = match self.workspace_for(&shell) {
-                Ok(workspace) => workspace,
-                // A thread that has not been given a place to run has no directory
-                // a relative destination could mean.
-                Err(ServiceError::Runtime(nexo_core::runtime::RuntimeError::NotStarted)) => {
-                    return Err(ServiceError::BadRequest(format!(
-                        "{path:?} is relative and this thread has no workspace yet"
-                    )));
-                }
-                Err(error) => return Err(error),
-            };
-            workspace.join(named)
-        };
-        let file = fs::canonicalize(&candidate).map_err(|error| {
-            ServiceError::NotFound(format!("{}: {error}", candidate.display()))
-        })?;
+        let (file, _) = self.resolve_thread_path(thread_id, path)?;
         let info = fs::metadata(&file)
             .map_err(|error| ServiceError::NotFound(format!("{}: {error}", file.display())))?;
         if !info.is_file() {
@@ -217,6 +240,155 @@ impl Service {
             width,
             height,
             data,
+        })
+    }
+
+    /// Reads one file (or directory) a Markdown link named for in-app preview.
+    ///
+    /// A read-only query, like `image_file`: relative paths resolve against the
+    /// thread's workspace and `~/` expands against the daemon's home directory.
+    /// Text files are returned as UTF-8 up to [`MAX_TEXT_FILE_BYTES`]; images
+    /// fitting within [`MAX_IMAGE_FILE_BYTES`] are returned as base64 with their
+    /// dimensions; non-UTF-8 files and oversized images report `Binary` so the
+    /// preview can show metadata and desktop external-open actions instead of an
+    /// error; directories report `Directory`.
+    pub(super) fn read_file(
+        &self,
+        thread_id: &str,
+        path: &str,
+    ) -> Result<ThreadFile, ServiceError> {
+        let (file, workspace) = self.resolve_thread_path(thread_id, path)?;
+        let display_path = workspace.as_ref().and_then(|root| {
+            file.strip_prefix(root).ok().map(|rel| {
+                let text = rel.to_string_lossy().replace('\\', "/");
+                if text.is_empty() {
+                    ".".to_owned()
+                } else {
+                    text
+                }
+            })
+        });
+        let info = fs::metadata(&file)
+            .map_err(|error| ServiceError::NotFound(format!("{}: {error}", file.display())))?;
+        let canonical_str = file.to_string_lossy().into_owned();
+        if info.is_dir() {
+            return Ok(ThreadFile {
+                thread_id: thread_id.to_owned(),
+                path: canonical_str,
+                display_path,
+                kind: ThreadFileKind::Directory,
+                mime_type: "inode/directory".to_owned(),
+                bytes: 0,
+                truncated: false,
+                text: None,
+                data: None,
+                width: None,
+                height: None,
+            });
+        }
+        if !info.is_file() {
+            return Err(ServiceError::BadRequest(format!(
+                "{} is not a regular file",
+                file.display()
+            )));
+        }
+        let total_bytes = info.len();
+        let mut handle = fs::File::open(&file)
+            .map_err(|error| ServiceError::NotFound(format!("{}: {error}", file.display())))?;
+        let mut sample = Vec::new();
+        handle
+            .by_ref()
+            .take(MAX_TEXT_FILE_BYTES + 1)
+            .read_to_end(&mut sample)
+            .map_err(|error| ServiceError::NotFound(format!("{}: {error}", file.display())))?;
+
+        if let Some(image_mime) = nexo_store::blobs::image_mime(&sample) {
+            if total_bytes <= MAX_IMAGE_FILE_BYTES {
+                let remaining = (MAX_IMAGE_FILE_BYTES + 1).saturating_sub(sample.len() as u64);
+                handle
+                    .take(remaining)
+                    .read_to_end(&mut sample)
+                    .map_err(|error| ServiceError::NotFound(format!("{}: {error}", file.display())))?;
+                if sample.len() as u64 <= MAX_IMAGE_FILE_BYTES {
+                    let (width, height) = match nexo_store::blobs::image_dimensions(&sample) {
+                        Some((width, height)) => (Some(width), Some(height)),
+                        None => (None, None),
+                    };
+                    let bytes = sample.len() as u64;
+                    let data = base64::engine::general_purpose::STANDARD.encode(&sample);
+                    return Ok(ThreadFile {
+                        thread_id: thread_id.to_owned(),
+                        path: canonical_str,
+                        display_path,
+                        kind: ThreadFileKind::Image,
+                        mime_type: image_mime.to_owned(),
+                        bytes,
+                        truncated: false,
+                        text: None,
+                        data: Some(data),
+                        width,
+                        height,
+                    });
+                }
+            }
+            return Ok(ThreadFile {
+                thread_id: thread_id.to_owned(),
+                path: canonical_str,
+                display_path,
+                kind: ThreadFileKind::Binary,
+                mime_type: image_mime.to_owned(),
+                bytes: total_bytes,
+                truncated: false,
+                text: None,
+                data: None,
+                width: None,
+                height: None,
+            });
+        }
+
+        let truncated = sample.len() as u64 > MAX_TEXT_FILE_BYTES;
+        if truncated {
+            sample.truncate(MAX_TEXT_FILE_BYTES as usize);
+        }
+        if !sample.contains(&0) {
+            let text_opt = match std::str::from_utf8(&sample) {
+                Ok(text) => Some(text.to_owned()),
+                Err(error) if truncated && error.error_len().is_none() => {
+                    std::str::from_utf8(&sample[..error.valid_up_to()])
+                        .ok()
+                        .map(str::to_owned)
+                }
+                Err(_) => None,
+            };
+            if let Some(text) = text_opt {
+                return Ok(ThreadFile {
+                    thread_id: thread_id.to_owned(),
+                    path: canonical_str,
+                    display_path,
+                    kind: ThreadFileKind::Text,
+                    mime_type: guess_mime_type(&file, true).to_owned(),
+                    bytes: total_bytes,
+                    truncated,
+                    text: Some(text),
+                    data: None,
+                    width: None,
+                    height: None,
+                });
+            }
+        }
+
+        Ok(ThreadFile {
+            thread_id: thread_id.to_owned(),
+            path: canonical_str,
+            display_path,
+            kind: ThreadFileKind::Binary,
+            mime_type: guess_mime_type(&file, false).to_owned(),
+            bytes: total_bytes,
+            truncated: false,
+            text: None,
+            data: None,
+            width: None,
+            height: None,
         })
     }
 
@@ -485,5 +657,39 @@ fn safe_file_name(name: &str) -> String {
         "file".to_owned()
     } else {
         trimmed.chars().take(120).collect()
+    }
+}
+
+fn expand_tilde(path: &str) -> Result<PathBuf, ServiceError> {
+    if path == "~" {
+        return nexo_core::platform::home_dir().ok_or_else(|| {
+            ServiceError::BadRequest("home directory is not available for '~'".to_owned())
+        });
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        let home = nexo_core::platform::home_dir().ok_or_else(|| {
+            ServiceError::BadRequest("home directory is not available for '~/'".to_owned())
+        })?;
+        return Ok(home.join(rest));
+    }
+    Ok(PathBuf::from(path))
+}
+
+fn guess_mime_type(path: &Path, is_text: bool) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("md" | "markdown" | "mdx") => "text/markdown",
+        Some("json" | "jsonc") => "application/json",
+        Some("html" | "htm") => "text/html",
+        Some("css") => "text/css",
+        Some("svg") => "image/svg+xml",
+        Some("xml") => "application/xml",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        _ if is_text => "text/plain",
+        _ => "application/octet-stream",
     }
 }

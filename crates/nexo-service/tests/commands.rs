@@ -1250,6 +1250,111 @@ fn an_image_a_reply_names_by_path_is_read_from_its_workspace() {
     assert!(!answer.ok, "{answer:?}");
 }
 
+#[test]
+fn a_file_a_reply_names_by_link_is_read_for_preview() {
+    let mut harness = Harness::new("read-file");
+    let thread_id = harness.open_thread("Show me linked files");
+
+    // Workspace-relative UTF-8 source file (with displayPath inside workspace).
+    let src_dir = harness.workspace.join("src");
+    std::fs::create_dir_all(&src_dir).expect("src dir");
+    let code = src_dir.join("hello.ts");
+    std::fs::write(&code, "const a = 1;\nconst b = 2;\n").expect("source file");
+
+    let answer = harness.request(
+        "cmd-read-relative",
+        Method::ThreadsReadFile,
+        json!({"threadId": thread_id, "path": "src/hello.ts"}),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let relative = answer.data.expect("a file preview");
+    assert_eq!(relative["kind"], json!("text"));
+    assert_eq!(relative["displayPath"], json!("src/hello.ts"));
+    assert_eq!(relative["path"], json!(code.canonicalize().unwrap()));
+    assert_eq!(relative["text"], json!("const a = 1;\nconst b = 2;\n"));
+    assert_eq!(relative["truncated"], json!(false));
+
+    // Absolute path to the same file resolves to the same canonical path and displayPath.
+    let answer = harness.request(
+        "cmd-read-absolute",
+        Method::ThreadsReadFile,
+        json!({"threadId": thread_id, "path": code}),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let absolute = answer.data.expect("absolute file preview");
+    assert_eq!(absolute["path"], relative["path"]);
+    assert_eq!(absolute["displayPath"], json!("src/hello.ts"));
+
+    // Large UTF-8 file with a multi-byte character crossing the 512 KiB boundary
+    // is truncated cleanly without invalid UTF-8 errors.
+    let large = harness.workspace.join("large.md");
+    let mut payload = vec![b'a'; 512 * 1024 - 1];
+    payload.extend_from_slice("中end".as_bytes());
+    std::fs::write(&large, &payload).expect("large utf8 file");
+    let answer = harness.request(
+        "cmd-read-large",
+        Method::ThreadsReadFile,
+        json!({"threadId": thread_id, "path": "large.md"}),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let truncated = answer.data.expect("truncated file");
+    assert_eq!(truncated["kind"], json!("text"));
+    assert_eq!(truncated["truncated"], json!(true));
+    assert_eq!(truncated["mimeType"], json!("text/markdown"));
+    assert_eq!(truncated["bytes"], json!(payload.len()));
+    assert_eq!(truncated["text"].as_str().unwrap().len(), 512 * 1024 - 1);
+
+    // Image file returns image kind with dimensions and base64 bytes.
+    let shot = harness.workspace.join("shot.png");
+    std::fs::write(&shot, png_header(320, 180)).expect("png file");
+    let answer = harness.request(
+        "cmd-read-image",
+        Method::ThreadsReadFile,
+        json!({"threadId": thread_id, "path": "shot.png"}),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let image = answer.data.expect("image preview");
+    assert_eq!(image["kind"], json!("image"));
+    assert_eq!(image["mimeType"], json!("image/png"));
+    assert_eq!(image["width"], json!(320));
+    assert_eq!(image["height"], json!(180));
+    assert!(!image["data"].as_str().expect("base64").is_empty());
+
+    // Binary file returns binary kind instead of failing.
+    let bin = harness.workspace.join("data.bin");
+    std::fs::write(&bin, b"\x00\x01\x02\xffbinary").expect("binary file");
+    let answer = harness.request(
+        "cmd-read-binary",
+        Method::ThreadsReadFile,
+        json!({"threadId": thread_id, "path": "data.bin"}),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let binary = answer.data.expect("binary preview");
+    assert_eq!(binary["kind"], json!("binary"));
+    assert!(binary["text"].is_null());
+    assert!(binary["data"].is_null());
+    assert_eq!(binary["bytes"], json!(10));
+
+    // Directory returns directory kind.
+    let answer = harness.request(
+        "cmd-read-dir",
+        Method::ThreadsReadFile,
+        json!({"threadId": thread_id, "path": "src"}),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let dir = answer.data.expect("directory preview");
+    assert_eq!(dir["kind"], json!("directory"));
+    assert_eq!(dir["displayPath"], json!("src"));
+
+    // Missing path fails with NotFound.
+    let answer = harness.request(
+        "cmd-read-missing",
+        Method::ThreadsReadFile,
+        json!({"threadId": thread_id, "path": "does-not-exist.ts"}),
+    );
+    assert!(!answer.ok, "{answer:?}");
+}
+
 /// A PNG header carrying a size, for a test file that reads as an image without
 /// carrying a whole picture.
 fn png_header(width: u32, height: u32) -> Vec<u8> {

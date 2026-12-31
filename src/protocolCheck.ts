@@ -62,6 +62,8 @@ import type {
   StoreInfo,
   Subscribe,
   ThreadEvent,
+  ThreadFile,
+  ThreadFileKind,
   Update,
   ThreadPage,
   ThreadShell,
@@ -127,6 +129,7 @@ export const METHODS: readonly Method[] = [
   "threads.messages",
   "threads.image",
   "threads.imageFile",
+  "threads.readFile",
   "threads.searchMessages",
   "threads.searchMessage",
   "usage.list",
@@ -492,6 +495,7 @@ const DIALOG_KINDS = makeEnum(["select", "confirm", "input", "editor", "ask"] as
 const ASK_KINDS = makeEnum(["select", "text"] as const);
 const MESSAGE_ROLES = makeEnum(["user", "assistant", "system"] as const);
 const CALL_STATES = makeEnum(["running", "done", "failed"] as const);
+const THREAD_FILE_KINDS = makeEnum(["text", "image", "binary", "directory"] as const);
 const SETUP_PHASES = makeEnum(["running", "done", "failed"] as const);
 const SETUP_STAGE_STATUSES = makeEnum([
   "pending",
@@ -973,6 +977,24 @@ export function checkImageFile(value: unknown, path = "value"): ImageFile {
     width: optionalNumber(object, "width", path),
     height: optionalNumber(object, "height", path),
     data: requiredString(object, "data", path),
+  };
+}
+
+/** One file or directory preview returned by `threads.readFile`. */
+export function checkThreadFile(value: unknown, path = "value"): ThreadFile {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    path: requiredString(object, "path", path),
+    displayPath: optionalString(object, "displayPath", path),
+    kind: enumField(object, "kind", path, THREAD_FILE_KINDS) as ThreadFileKind,
+    mimeType: requiredString(object, "mimeType", path),
+    bytes: number(object, "bytes", path),
+    truncated: boolean(object, "truncated", path),
+    text: optionalString(object, "text", path),
+    data: optionalString(object, "data", path),
+    width: optionalNumber(object, "width", path),
+    height: optionalNumber(object, "height", path),
   };
 }
 

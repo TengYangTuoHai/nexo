@@ -9,6 +9,8 @@
 
 import { View } from "nsh";
 import { t } from "nsh/i18n";
+import { closeFilePreview, fileBasename, filePreviewTarget } from "../../filePreview";
+import { FilePreviewPanel } from "../../filePreviewPanel";
 import { MessageSearchPanel } from "../../messageSearchPanel";
 import { ProjectScriptsPanel } from "../../projectScriptsPanel";
 import { WorkspaceChangesPanel } from "../../workspaceChangesPanel";
@@ -55,6 +57,29 @@ export function AndroidProjectScriptsPage(props: { threadId: string; onBack: () 
     >
       <View style={{ flex: 1, minHeight: 0, backgroundColor: m3.surface }}>
         <ProjectScriptsPanel threadId={props.threadId} hideHeader />
+      </View>
+    </M3Page>
+  );
+}
+
+export function AndroidFilePreviewPage(props: { onBack: () => void }) {
+  const title = () => {
+    const target = filePreviewTarget();
+    return target === null ? t("filePreview.title") : fileBasename(target.rawPath);
+  };
+  return (
+    <M3Page
+      testID="file-preview-page"
+      title={title()}
+      onBack={() => {
+        closeFilePreview();
+        props.onBack();
+      }}
+      onDismiss={closeFilePreview}
+      divider
+    >
+      <View style={{ flex: 1, minHeight: 0, backgroundColor: m3.surface }}>
+        <FilePreviewPanel hideHeader />
       </View>
     </M3Page>
   );

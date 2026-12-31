@@ -168,7 +168,7 @@ while IFS= read -r line; do
                     ;;
                 *stream*)
                     # A reply that stays visibly in flight long enough for the
-                    # transcript's streaming caret to be inspected.
+                    # transcript's streaming prose to be inspected.
                     printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Streamed reply"}}\n'
                     sleep 3
                     printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Streamed reply"}],"usage":{"input":10,"output":30,"cacheRead":0,"cacheWrite":0,"totalTokens":40},"durationMs":3000}}\n'
@@ -205,6 +205,19 @@ while IFS= read -r line; do
                     image_file="${TMPDIR:-/tmp}/nexo-local-image-$$.png"
                     write_image_file "$image_file"
                     printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"![a local screenshot](%s)"}]}}\n' "$image_file"
+                    printf '{"type":"agent_settled"}\n'
+                    ;;
+                "show me clickable files")
+                    # A reply carrying clickable file links of every kind:
+                    # workspace-relative source with #L range, Markdown doc,
+                    # file:// image, file:// binary blob, and a missing file.
+                    link_image="${TMPDIR:-/tmp}/nexo-link-image-$$.png"
+                    link_bin="${TMPDIR:-/tmp}/nexo-link-blob-$$.bin"
+                    link_missing="${TMPDIR:-/tmp}/nexo-link-missing-$$.txt"
+                    write_image_file "$link_image"
+                    printf '\x00\x01\x02\xffnexo-binary-fixture' > "$link_bin"
+                    rm -f "$link_missing"
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Inspect these files:\\n\\n- [markdownLinks.ts](src/markdownLinks.ts#L10-L22)\\n- [DESIGN.md](DESIGN.md)\\n- [shot.png](file://%s)\\n- [blob.bin](file://%s)\\n- [missing.txt](file://%s)"}]}}\n' "$link_image" "$link_bin" "$link_missing"
                     printf '{"type":"agent_settled"}\n'
                     ;;
                 *compact*)

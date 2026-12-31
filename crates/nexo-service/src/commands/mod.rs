@@ -206,6 +206,12 @@ impl Service {
                 let image = self.image_file(&thread_id, &path)?;
                 Ok(serde_json::to_value(image).expect("an image is JSON"))
             }
+            Method::ThreadsReadFile => {
+                let thread_id = thread_of(&request.payload)?;
+                let path = str_field(&request.payload, "path")?;
+                let file = self.read_file(&thread_id, &path)?;
+                Ok(serde_json::to_value(file).expect("a thread file is JSON"))
+            }
             Method::PiGetMessages => self.pi_get_messages(request),
             Method::PiAvailableModels => self.query_available_models(request),
             Method::PiJobOutput => self.pi_job_output(request),

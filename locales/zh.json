@@ -817,6 +817,29 @@
   "markdown": {
     "copyCode": "复制代码"
   },
+  "filePreview": {
+    "title": "文件预览",
+    "loading": "正在读取文件…",
+    "noThread": "打开一个线程后再预览链接文件。",
+    "refresh": "重新加载文件",
+    "copyPath": "复制路径",
+    "copiedPath": "已复制路径",
+    "openExternal": "用默认应用打开",
+    "revealInFinder": "在访达中显示",
+    "revealInExplorer": "在资源管理器中显示",
+    "revealInFileManager": "在文件管理器中显示",
+    "showRendered": "预览 Markdown",
+    "showSource": "查看源码",
+    "jumpToLine": "跳转到 %{range}",
+    "truncated": "仅显示前 %{shown}（共 %{total}）。",
+    "binaryTitle": "二进制文件",
+    "binaryHint": "此文件无法以文本形式预览。",
+    "directoryTitle": "文件夹",
+    "directoryHint": "暂不支持内联预览文件夹。",
+    "openImage": "查看大图",
+    "openFailed": "无法使用默认应用打开此文件。",
+    "revealFailed": "无法在文件管理器中显示此文件。"
+  },
   "notifications": {
     "completed": "线程已完成",
     "input": "需要输入",

@@ -41,6 +41,7 @@ import {
   checkThreadPage,
   checkCallImage,
   checkImageFile,
+  checkThreadFile,
   checkTranscriptPage,
 } from "./protocolCheck";
 import type {
@@ -48,6 +49,7 @@ import type {
   AgentSettings,
   CallImage,
   ImageFile,
+  ThreadFile,
   JsonValue,
   WorkMode,
   MessageSearchHit,
@@ -688,6 +690,13 @@ export class DaemonCommands {
    * URI. A relative path is resolved by the daemon against the thread's workspace. */
   imageFile(threadId: string, path: string): Promise<ImageFile> {
     return this.call("threads.imageFile", { threadId, path }, checkImageFile);
+  }
+
+  /** One file or directory a Markdown link named, read by the daemon for in-app
+   * preview. Relative paths resolve against the thread's workspace and `~/`
+   * expands on the daemon's host. */
+  readFile(threadId: string, path: string): Promise<ThreadFile> {
+    return this.call("threads.readFile", { threadId, path }, checkThreadFile);
   }
 
   /* ----------------------------------------------------------- projects ---- */

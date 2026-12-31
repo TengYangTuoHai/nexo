@@ -119,7 +119,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Open a think block's or a process chain's body | none of ours: its first frame is at its end, with no scroll through the lines | same |
 | A turn's timestamp is revealed by the pointer | opacity, `instant`, ease-out | instant |
 | A finished reply's actions (copy, rate, time) | opacity, `fast`, ease-out | instant |
-| Reply arriving: the caret at the last block | a breathing pulse at its own period, linear, infinite | caret rests, still visible; the state is already said in words |
+| Reply arriving: streaming prose | none: no trailing caret at the end of the text — the working row and arriving prose already show the reply is in flight | same |
 | Live work: the think sweep, a running tool label's shimmer | a band swept across muted text, its own period, linear, infinite | the loop is never started; the text reads at rest |
 | Working spinner | NSH `createMotion` "spin", infinite | NSH's own: the arc still draws, the row says the state in words |
 | A row's running state changes (running → done) | color only, `instant` | instant |
@@ -127,6 +127,8 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A program sub-call arrives under its running code card | none: the row is appended inside the open card with the layout commit, the way any tool row joins an open chain, so the card grows by the line it gained rather than animating a list | same |
 | A retry, plan or goal notice arrives | none: the daemon-owned line joins the flow with the layout commit, read in place like a status, not animated in | same |
 | A picture a reply's Markdown names arrives | none: the block takes no room until it is here, with the size its header states, then the picture is drawn at once, so the reply does not resize under the reader | same |
+| Click a file link in Markdown | desktop opens the file preview in the right workspace panel with the layout commit (yielding the terminal panel like workspace changes and scripts); mobile pushes the native `NavStack` preview page; if a line target was given, `Editor` jumps to that line with a static highlight and gutter mark | desktop panel joins at once; mobile follows system reduced motion; line highlight stays static |
+| Toggle Markdown preview / source, copy path, or open externally in file preview | content and copy check icon swap in place; hover wash and press scale come from `IconButton` / `Button` (`instant`, soft settle) | instant |
 | Hover a turn on the transcript minimap | the strip's scale and tone change, `instant`, ease-out, and its preview appears with the pointer | the strip changes at once; the preview appears at once |
 | Jump to a turn from the transcript minimap | the list scrolls once to the turn's row; none of ours, the list owns the scroll | the list jumps to the row |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
@@ -288,7 +290,7 @@ the device's own navigation already carries the motion.
 | Open or close a modal sheet (model picker, new thread, thread details, project filter, background tasks) | iOS: native UIKit `pageSheet`; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
 | The Android model picker opens on the selected model and agent chip | the list and chip row jump to them with no scroll animation, so they arrive already at rest with the sheet | same |
 | Drag a sheet's grabber between detents | NSH `Sheet` / UIKit sheet follows the finger and settles to the nearest detent | the sheet jumps to the chosen detent |
-| Open a thread, draft, settings, machines, SSH keys, changes, scripts or search page, or go back | iOS: native UIKit push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |
+| Open a thread, draft, settings, machines, SSH keys, changes, scripts, file preview or search page, or go back | iOS: native UIKit push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |
 | iPad / Android tablet: collapse or expand the left thread list pane | `LayoutAnimation` for that commit, `base`, ease-in-out | `duration()` gives 0; the pane jumps |
 | Back inside a multi-page contextual modal sheet (model picker, new thread) | the body swaps back to the previous page in place, with no transition | same |
 | Fold or unfold Pinned, In progress, Working, Settled or Archived rows under their section headers | rows arrive or leave with the layout commit; no per-row wave | same |
@@ -362,9 +364,9 @@ settles at once without each call site remembering; `loops()` says whether a con
 loop should be started at all. NSH covers the rest, and the split is deliberate: a
 `createMotion` entrance or exit already settles itself under reduced motion, while a
 driver the app started with `keyframes` or an animated value plays as written — so the
-three loops in the app (the caret, the think sweep, the label shimmer) are guarded here
+continuous loops in the app (the think sweep, the label shimmer) are guarded here
 instead. A new continuous effect must be guarded the same way, and its state must remain
-understandable at rest: in all three cases the words already say what is live.
+understandable at rest: in both cases the words already say what is live.
 
 Reduced motion is read through these helpers rather than `reduceMotion()` in a
 presenter, because a rule a call site can forget is a rule that will be forgotten, and a

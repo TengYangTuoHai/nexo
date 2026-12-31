@@ -34,10 +34,8 @@ test("assistant prose streams on the canvas and keeps its closing actions", asyn
 
   await app.waitFor("id:working-row", { timeout: 15000 });
   await app.waitFor("id:assistant-text-streaming", { timeout: 30000 });
-  await app.waitFor("id:assistant-streaming-caret", { timeout: 15000 });
+  expect(app.shows("id:assistant-streaming-caret")).toBe(false);
   await app.screenshot("shots/assistant-1-streaming.png");
-  await app.wait(300);
-  await app.screenshot("shots/assistant-1b-streaming-pulse.png");
 
   await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 60000 });
   await app.waitFor("id:working-row", { state: "gone", timeout: 15000 });

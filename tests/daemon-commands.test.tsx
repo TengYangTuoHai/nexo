@@ -572,6 +572,47 @@ describe("pictures a tool reported", () => {
     const failure = await failureOf(() => new DaemonCommands(transport).imageFile("t-1", "a.png"));
     expect(failure.code).toBe("BAD_ANSWER");
   });
+
+  test("a clicked markdown file link asks the daemon to read the file as written", async () => {
+    const transport = new FakeTransport();
+    const file = {
+      threadId: "t-1",
+      path: "/work/src/app.ts",
+      displayPath: "src/app.ts",
+      kind: "text" as const,
+      mimeType: "text/plain",
+      bytes: 18,
+      truncated: false,
+      text: "export const x = 1;",
+      data: null,
+      width: null,
+      height: null,
+    };
+    transport.replies(file);
+    const answer = await new DaemonCommands(transport).readFile("t-1", "src/app.ts");
+    expect(answer).toEqual(file);
+    expect(transport.only().method).toBe("threads.readFile");
+    expect(transport.only().payload).toEqual({ threadId: "t-1", path: "src/app.ts" });
+  });
+
+  test("a file preview answer with an unknown kind is refused", async () => {
+    const transport = new FakeTransport();
+    transport.replies({
+      threadId: "t-1",
+      path: "/work/src/app.ts",
+      displayPath: "src/app.ts",
+      kind: "socket",
+      mimeType: "text/plain",
+      bytes: 0,
+      truncated: false,
+      text: null,
+      data: null,
+      width: null,
+      height: null,
+    });
+    const failure = await failureOf(() => new DaemonCommands(transport).readFile("t-1", "src/app.ts"));
+    expect(failure.code).toBe("BAD_ANSWER");
+  });
 });
 
 describe("the timeout decision is the client's, not this file's", () => {

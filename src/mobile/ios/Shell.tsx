@@ -69,6 +69,7 @@ import {
   openIosKeyDetail,
 } from "./KeysPages";
 import {
+  IosFilePreviewPage,
   IosMessageSearchPage,
   IosProjectScriptsPage,
   IosWorkspaceChangesPage,
@@ -88,6 +89,7 @@ const ROOT_ROUTE = "root";
 const THREAD_PREFIX = "thread:";
 const CHANGES_PREFIX = "changes:";
 const SCRIPTS_PREFIX = "scripts:";
+const FILE_PREVIEW_ROUTE = "file-preview";
 const WIDE_BREAKPOINT = 840;
 
 export function IosShell() {
@@ -176,6 +178,7 @@ export function IosShell() {
     popTo: popToRoute,
     changesPrefix: CHANGES_PREFIX,
     scriptsPrefix: SCRIPTS_PREFIX,
+    filePreviewRoute: FILE_PREVIEW_ROUTE,
   });
 
   const renderRoute = (route: string) => {
@@ -421,6 +424,10 @@ export function IosShell() {
 
     if (route.startsWith(SCRIPTS_PREFIX)) {
       return <IosProjectScriptsPage threadId={route.slice(SCRIPTS_PREFIX.length)} />;
+    }
+
+    if (route === FILE_PREVIEW_ROUTE) {
+      return <IosFilePreviewPage />;
     }
 
     return <View style={{ flex: 1, backgroundColor: c().groupedSurface }} />;

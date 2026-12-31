@@ -265,6 +265,8 @@ import { SendFlightLayer } from "./src/sendFlightLayer";
 import { DialogAction } from "./src/ui";
 import { WorkspaceChangesPanel } from "./src/workspaceChangesPanel";
 import { ProjectScriptsPanel } from "./src/projectScriptsPanel";
+import { FilePreviewPanel } from "./src/filePreviewPanel";
+import { activeFilePreviewTarget, closeFilePreview, onFilePreviewOpen } from "./src/filePreview";
 import { MessageSearchPanel } from "./src/messageSearchPanel";
 import terminalIcon from "./assets/icons/terminal.svg";
 /* One window model, two presenters: the desktop's sidebar and panels, or the
@@ -279,25 +281,35 @@ const terminalThreadKey = computed(() => {
   return shell === null ? null : JSON.stringify([shell.environmentId, shell.id]);
 });
 function DesktopShell() {
-  const workspacePanel = signal<"changes" | "scripts" | null>(null);
+  const workspacePanel = signal<"changes" | "scripts" | "file" | null>(null);
+  const activeWorkspacePanel = computed(() => {
+    const panel = workspacePanel();
+    return panel === "file" && activeFilePreviewTarget() === null ? null : panel;
+  });
   const messageSearchOpen = signal(false);
   const terminalShortcuts = signal<TerminalShortcuts | null>(null);
   const showTranscript = computed(() =>
     threadLoading() || pendingSubmissionEcho() !== null || liveRow() !== null
     || canLoadOlderMessages() || transcript().length > 0);
-  const terminalOpen = () => workspacePanel() === null && terminalPanelOpen(terminalThreadKey());
+  const terminalOpen = () => activeWorkspacePanel() === null && terminalPanelOpen(terminalThreadKey());
   const toggleTerminal = () => {
     const key = terminalThreadKey();
     if (key === null) return;
-    if (workspacePanel() === null || !terminalPanelOpen(key)) toggleTerminalPanel(key);
+    if (activeWorkspacePanel() === null || !terminalPanelOpen(key)) toggleTerminalPanel(key);
+    if (workspacePanel() === "file") closeFilePreview();
     workspacePanel.set(null);
   };
-  const openWorkspacePanel = (panel: "changes" | "scripts") => {
+  const openWorkspacePanel = (panel: "changes" | "scripts" | "file") => {
     const key = terminalThreadKey();
     if (key !== null && terminalPanelOpen(key)) toggleTerminalPanel(key);
+    if (panel !== "file" && workspacePanel() === "file") closeFilePreview();
     workspacePanel.set(panel);
   };
-  const closeWorkspacePanel = () => workspacePanel.set(null);
+  const closeWorkspacePanel = () => {
+    if (workspacePanel() === "file") closeFilePreview();
+    workspacePanel.set(null);
+  };
+  cleanup(onFilePreviewOpen(() => openWorkspacePanel("file")));
   const openProjectScripts = () => {
     detailsOpen.set(false);
     openWorkspacePanel("scripts");
@@ -565,6 +577,10 @@ function DesktopShell() {
       cancelQueueEdit();
       return;
     }
+    if (activeWorkspacePanel() === "file") {
+      closeWorkspacePanel();
+      return;
+    }
     /* A question Pi asked is the first thing Esc leaves: the run is waiting on it,
      * so there is nothing else to interrupt. Esc is Pi's own "cancelled". */
     if (pendingDialog() !== null) {
@@ -630,8 +646,8 @@ function DesktopShell() {
         <ResizablePanel minSize={terminalOpen() ? 380 : 100} style={{ flexDirection: "row", backgroundColor: palette.background }}>
         <View testID="chat-column" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
         <TopBar
-          changesOpen={workspacePanel() === "changes"}
-          toggleChanges={() => workspacePanel() === "changes" ? closeWorkspacePanel() : openWorkspacePanel("changes")}
+          changesOpen={activeWorkspacePanel() === "changes"}
+          toggleChanges={() => activeWorkspacePanel() === "changes" ? closeWorkspacePanel() : openWorkspacePanel("changes")}
         />
         {/* Typing while the transcript or an overlay here holds the keyboard
          * goes to the composer's input (its first input), not the view. */}
@@ -692,13 +708,16 @@ function DesktopShell() {
           <SendFlightLayer />
         </View>
         </View>
-        <If when={workspacePanel() !== null && currentShell() !== null}>
+        <If when={activeWorkspacePanel() !== null && currentShell() !== null}>
           <View style={{ width: changesWidth(), flexShrink: 0, borderLeftWidth: 1, borderLeftColor: palette.border }}>
-            <If when={workspacePanel() === "changes"}>
+            <If when={activeWorkspacePanel() === "changes"}>
               <WorkspaceChangesPanel threadId={activeThreadId()} close={closeWorkspacePanel} headerHeight={barHeight()} />
             </If>
-            <If when={workspacePanel() === "scripts"}>
+            <If when={activeWorkspacePanel() === "scripts"}>
               <ProjectScriptsPanel threadId={activeThreadId()} close={closeWorkspacePanel} headerHeight={barHeight()} />
+            </If>
+            <If when={activeWorkspacePanel() === "file"}>
+              <FilePreviewPanel close={closeWorkspacePanel} headerHeight={barHeight()} />
             </If>
           </View>
         </If>

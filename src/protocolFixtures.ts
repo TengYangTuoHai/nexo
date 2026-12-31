@@ -1757,6 +1757,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.messages",
   "threads.image",
   "threads.imageFile",
+  "threads.readFile",
   "threads.searchMessages",
   "threads.searchMessage",
   "usage.list",

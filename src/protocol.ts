@@ -692,6 +692,41 @@ export type ImageFile = {
   data: string,
 };
 
+export type ThreadFileKind = "text"
+  | "image"
+  | "binary"
+  | "directory";
+
+export type ThreadFile = {
+  threadId: string,
+  /**
+   * The resolved canonical absolute path on the daemon's machine.
+   */
+  path: string,
+  /**
+   * Workspace-relative display path when the entry sits inside the thread's
+   * workspace; `None` when outside it or when the thread has no workspace.
+   */
+  displayPath: string | null,
+  kind: ThreadFileKind,
+  mimeType: string,
+  bytes: number,
+  /**
+   * Whether `text` was capped at the preview byte budget.
+   */
+  truncated: boolean,
+  /**
+   * UTF-8 text when `kind == ThreadFileKind::Text`.
+   */
+  text: string | null,
+  /**
+   * Base64 image bytes when `kind == ThreadFileKind::Image`.
+   */
+  data: string | null,
+  width: number | null,
+  height: number | null,
+};
+
 export type QueuedPrompt = {
   id: string,
   /**
@@ -1265,6 +1300,7 @@ export type Method =
   | "threads.messages"
   | "threads.image"
   | "threads.imageFile"
+  | "threads.readFile"
   | "threads.searchMessages"
   | "threads.searchMessage"
   | "usage.list"

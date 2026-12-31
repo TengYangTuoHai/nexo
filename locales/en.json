@@ -817,6 +817,29 @@
   "markdown": {
     "copyCode": "Copy code"
   },
+  "filePreview": {
+    "title": "File preview",
+    "loading": "Reading file…",
+    "noThread": "Open a thread to preview linked files.",
+    "refresh": "Reload file",
+    "copyPath": "Copy path",
+    "copiedPath": "Path copied",
+    "openExternal": "Open in default app",
+    "revealInFinder": "Reveal in Finder",
+    "revealInExplorer": "Show in Explorer",
+    "revealInFileManager": "Show in File Manager",
+    "showRendered": "Preview Markdown",
+    "showSource": "View source",
+    "jumpToLine": "Jump to %{range}",
+    "truncated": "Showing the first %{shown} of %{total}.",
+    "binaryTitle": "Binary file",
+    "binaryHint": "This file cannot be previewed as text.",
+    "directoryTitle": "Folder",
+    "directoryHint": "Folders cannot be previewed inline.",
+    "openImage": "Open full-size image",
+    "openFailed": "Could not open file in default app.",
+    "revealFailed": "Could not show file in file manager."
+  },
   "notifications": {
     "completed": "Thread completed",
     "input": "Input needed",

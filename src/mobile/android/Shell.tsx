@@ -73,6 +73,7 @@ import {
   openAndroidKeyDetail,
 } from "./KeysPages";
 import {
+  AndroidFilePreviewPage,
   AndroidMessageSearchPage,
   AndroidProjectScriptsPage,
   AndroidWorkspaceChangesPage,
@@ -92,6 +93,7 @@ const MAIN = "main";
 const THREAD_PREFIX = "thread:";
 const CHANGES_PREFIX = "changes:";
 const SCRIPTS_PREFIX = "scripts:";
+const FILE_PREVIEW_ROUTE = "file-preview";
 
 function isConversationStack(routes: readonly string[]): boolean {
   return routes.length === 0 || routes.every((route) => route === MAIN || route.startsWith(THREAD_PREFIX));
@@ -194,6 +196,7 @@ export function AndroidShell() {
     popTo,
     changesPrefix: CHANGES_PREFIX,
     scriptsPrefix: SCRIPTS_PREFIX,
+    filePreviewRoute: FILE_PREVIEW_ROUTE,
   });
 
   const toggleSidebar = () => {
@@ -458,6 +461,10 @@ export function AndroidShell() {
 
     if (route.startsWith(SCRIPTS_PREFIX)) {
       return <AndroidProjectScriptsPage threadId={route.slice(SCRIPTS_PREFIX.length)} onBack={pop} />;
+    }
+
+    if (route === FILE_PREVIEW_ROUTE) {
+      return <AndroidFilePreviewPage onBack={pop} />;
     }
 
     return renderMain();

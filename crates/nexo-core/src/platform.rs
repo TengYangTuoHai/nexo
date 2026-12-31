@@ -506,6 +506,137 @@ pub fn terminate_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// Opens a local file or directory in its default operating-system application.
+///
+/// Desktop only; callers must pass an existing absolute path on this machine.
+pub fn open_local_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("path must be absolute".to_owned());
+    }
+    if !path.exists() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("open")
+            .arg(path)
+            .output()
+            .map_err(|error| format!("could not launch open: {error}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            Err(if detail.is_empty() {
+                format!("could not open {}", path.display())
+            } else {
+                detail
+            })
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Stdio;
+        Command::new("xdg-open")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("could not launch xdg-open: {error}"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Stdio;
+        Command::new("explorer.exe")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("could not launch Explorer: {error}"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        Err("Opening local files is only supported on desktop.".to_owned())
+    }
+}
+
+/// Shows a local file or directory selected in the operating system's file manager
+/// (Finder on macOS, File Explorer on Windows, file manager on Linux).
+pub fn reveal_local_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("path must be absolute".to_owned());
+    }
+    if !path.exists() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .output()
+            .map_err(|error| format!("could not launch Finder: {error}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            Err(if detail.is_empty() {
+                format!("could not reveal {}", path.display())
+            } else {
+                detail
+            })
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Stdio;
+        let folder = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        Command::new("xdg-open")
+            .arg(folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("could not open file manager: {error}"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        if path.is_dir() {
+            return Command::new("explorer.exe")
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(|_| ())
+                .map_err(|error| format!("could not launch Explorer: {error}"));
+        }
+        let cleaned = path.display().to_string().replace('"', "");
+        Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{cleaned}\""))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("could not launch Explorer: {error}"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        Err("Revealing local files is only supported on desktop.".to_owned())
+    }
+}
+
 #[cfg(windows)]
 mod jobs {
     use std::collections::HashMap;
@@ -591,5 +722,22 @@ mod jobs {
         let killed = unsafe { TerminateJobObject(job, 1) };
         unsafe { CloseHandle(job) };
         killed != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_and_reveal_reject_relative_and_missing_paths() {
+        let rel = Path::new("relative/file.txt");
+        assert!(open_local_path(rel).unwrap_err().contains("absolute"));
+        assert!(reveal_local_path(rel).unwrap_err().contains("absolute"));
+
+        let missing = std::env::temp_dir().join("nexo-nonexistent-path-9f4e2a1c.txt");
+        let _ = std::fs::remove_file(&missing);
+        assert!(open_local_path(&missing).unwrap_err().contains("does not exist"));
+        assert!(reveal_local_path(&missing).unwrap_err().contains("does not exist"));
     }
 }

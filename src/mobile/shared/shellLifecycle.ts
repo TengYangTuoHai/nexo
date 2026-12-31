@@ -15,6 +15,7 @@ import { activeThreadId, dismissWatchedDoneMark } from "../../threads";
 import { projectedShell } from "../../daemonProjection";
 import { completionToken } from "../../composerCompletion";
 import { stopAllEnvironments } from "../../environments";
+import { closeFilePreview, onFilePreviewOpen } from "../../filePreview";
 import { appLanguage } from "../../i18n";
 import { DRAFT_KEY, saveComposerDraft } from "../../model/composerDrafts";
 import { parsePairLink } from "../../pairLink";
@@ -44,6 +45,7 @@ export function attachMobileShellLifecycle(options: {
   popTo: (route: string) => void;
   changesPrefix: string;
   scriptsPrefix: string;
+  filePreviewRoute: string;
 }): {
   openMachinesDirect: () => void;
   openPairLink: (url: string) => void;
@@ -129,6 +131,14 @@ export function attachMobileShellLifecycle(options: {
     return stop;
   });
 
+  cleanup(
+    onFilePreviewOpen(() => {
+      if (!options.hasRoute(options.filePreviewRoute)) {
+        options.push(options.filePreviewRoute);
+      }
+    }),
+  );
+
   const leaveConversation = () => {
     if (options.draftOpen()) {
       saveComposerDraft(DRAFT_KEY);
@@ -136,6 +146,7 @@ export function attachMobileShellLifecycle(options: {
     }
     const id = activeThreadId();
     if (id !== null) dismissThread(id);
+    closeFilePreview();
     closeModelPicker();
     options.closeSheet();
   };

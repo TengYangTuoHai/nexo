@@ -8,6 +8,8 @@
 
 import { View } from "nsh";
 import { t } from "nsh/i18n";
+import { closeFilePreview, fileBasename, filePreviewTarget } from "../../filePreview";
+import { FilePreviewPanel } from "../../filePreviewPanel";
 import { MessageSearchPanel } from "../../messageSearchPanel";
 import { ProjectScriptsPanel } from "../../projectScriptsPanel";
 import { WorkspaceChangesPanel } from "../../workspaceChangesPanel";
@@ -50,6 +52,25 @@ export function IosProjectScriptsPage(props: { threadId: string }) {
     >
       <View style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}>
         <ProjectScriptsPanel threadId={props.threadId} hideHeader />
+      </View>
+    </IosPage>
+  );
+}
+
+export function IosFilePreviewPage() {
+  const title = () => {
+    const target = filePreviewTarget();
+    return target === null ? t("filePreview.title") : fileBasename(target.rawPath);
+  };
+  return (
+    <IosPage
+      testID="file-preview-page"
+      title={title()}
+      backgroundColor={c().background}
+      onDismiss={closeFilePreview}
+    >
+      <View style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}>
+        <FilePreviewPanel hideHeader />
       </View>
     </IosPage>
   );

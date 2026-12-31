@@ -11,17 +11,27 @@
  * parser has no switch for.
  *
  * The rules it does not carry over are the ones waiting on data T3 Code has and
- * nexo does not: file links and context chips (`MarkdownFileLink`, a cwd and a
- * workspace to resolve them against), citations, skill inline markdown, mermaid
+ * nexo does not: context chips, citations, skill inline markdown, mermaid
  * diagrams, and a task list that writes its new state back to the message.
+ * Clickable file links (`file://`, relative and absolute paths, optional `#L` /
+ * `:line` targets) open in the app's file preview panel via the daemon, with
+ * desktop-local OS open/reveal actions alongside.
  */
 
 import { t } from "nsh/i18n";
-import { createAnimatedValue, Easing, effect, Image, openUrl, signal, Text, View } from "nsh";
+import { effect, Image, openUrl, signal, Text, View } from "nsh";
 import type { PixelSize } from "nsh";
 import { TextView } from "nsh/base";
-import type { TextViewClasses, TextViewImage, TextViewStyles } from "nsh/base";
-import { connection } from "./appModel";
+import type {
+  TextViewClasses,
+  TextViewContextMenuSelectEvent,
+  TextViewImage,
+  TextViewMenuItem,
+  TextViewStyles,
+} from "nsh/base";
+import { activeEnvironmentId, commandsForThread, connection } from "./appModel";
+import { openMarkdownFilePreview } from "./filePreview";
+import { canOpenLocally, openLocalFile, revealFileLabel, revealLocalFile } from "./localFileActions";
 import {
   ensureMarkdownImage,
   localImageTarget,
@@ -29,8 +39,10 @@ import {
   markdownImageFailure,
   readFailure,
 } from "./markdownImages";
+import { parseMarkdownLink } from "./markdownLinks";
+import { activeThreadId } from "./threads";
+import { showToast } from "./toasts";
 import { palette, withAlpha } from "./theme";
-import { EASE, loops } from "./motion";
 import { openImagePreview } from "./transcriptImages";
 import { tip } from "./ui";
 
@@ -236,62 +248,77 @@ export function promptHasList(text: string): boolean {
   return false;
 }
 
-/** A link a reply wrote goes outside the app. nsh refuses a URL that is not
- * absolute or whose scheme it never opens (`file:`, `javascript:`, `data:`), and
- * a relative path in a reply is not a URL at all, so only what can open is
- * asked to; T3 Code's file links need a workspace to resolve them against. */
-const OPENABLE = /^(?:https?|mailto|tel):/i;
+/** Routes a pressed Markdown link: web / mailto / tel URLs open externally via
+ * `openUrl`; clickable file links (`file://`, relative and absolute paths with
+ * optional `#L` / `:line` targets) open in the in-app file preview panel. */
+function openMarkdownLink(url: string, baseDir?: string | null): void {
+  const parsed = parseMarkdownLink(url, baseDir);
+  if (parsed.kind === "external") {
+    void openUrl(parsed.url).catch(() => {
+      /* No app handles it, or the window is offline: the link stays a link. */
+    });
+    return;
+  }
+  if (parsed.kind === "file") {
+    openMarkdownFilePreview(parsed);
+  }
+}
 
-function openMarkdownLink(url: string): void {
-  if (!OPENABLE.test(url)) return;
-  void openUrl(url).catch(() => {
-    /* No app handles it, or the window is offline: the link stays a link. */
-  });
+/** Resolves a right-clicked file link through the active thread's daemon and
+ * runs the local desktop action (open in default app or reveal in file manager). */
+function runLocalFileMenuAction(
+  action: "openExternal" | "revealFile",
+  url: string,
+  baseDir?: string | null,
+): void {
+  const parsed = parseMarkdownLink(url, baseDir);
+  if (parsed.kind !== "file") return;
+  const threadId = activeThreadId();
+  if (threadId === null) {
+    showToast({ kind: "warning", message: t("filePreview.noThread") });
+    return;
+  }
+  const commands = commandsForThread(threadId);
+  if (commands === null) {
+    showToast({ kind: "error", message: t("environment.isDisconnected") });
+    return;
+  }
+  void commands
+    .readFile(threadId, parsed.path)
+    .then((file) => (action === "openExternal" ? openLocalFile(file.path) : revealLocalFile(file.path)))
+    .catch((error: unknown) => {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    });
+}
+
+function handleMarkdownContextMenu(
+  event: TextViewContextMenuSelectEvent,
+  baseDir?: string | null,
+): void {
+  if ((event.id === "openExternal" || event.id === "revealFile") && event.url) {
+    runLocalFileMenuAction(event.id, event.url, baseDir);
+  }
+}
+
+function markdownContextMenu(): TextViewMenuItem[] {
+  const items: TextViewMenuItem[] = [{ id: "openLink" }];
+  if (canOpenLocally(activeEnvironmentId())) {
+    items.push(
+      { id: "openExternal", label: t("filePreview.openExternal"), linkSchemes: ["file", "path"] },
+      { id: "revealFile", label: revealFileLabel(), linkSchemes: ["file", "path"] },
+    );
+  }
+  items.push({ id: "copyLink" });
+  return items;
 }
 
 /** An ATX heading at the top of the text: the text view gives every heading room
  * above it, and T3 Code's `.chat-markdown > :first-child { margin-top: 0 }` takes
  * that room back when the heading is the turn's first block. */
 const LEADING_HEADING = /^ {0,3}#{1,6} /;
-
-/** nsh's streaming caret, with the app's own pulse: a quiet block at the end of
- * the last Markdown block while the reply is still arriving. It pulses forever
- * while it exists, so a user who asked for less motion gets it still: the caret's
- * presence already says the reply is arriving, its movement says nothing new. */
-/** The caret's own pulse rate. A loop's period belongs with its pattern rather
- * than with the transition tempos in `motion.ts`: nothing else moves at 900ms, and
- * changing it changes the character of the pulse, not the app's tempo. */
-const CARET_PULSE_MS = 900;
-
-function StreamingCaret() {
-  const opacity = createAnimatedValue(1);
-  effect(() => {
-    if (loops()) {
-      void opacity.keyframes([1, 1, 0.2, 0.2, 1], {
-        duration: CARET_PULSE_MS,
-        easing: EASE.linear,
-        iterations: "infinite",
-        frameRate: 30,
-      });
-    }
-    return () => void opacity.stop();
-  });
-  return (
-    <View
-      testID="assistant-streaming-caret"
-      accessibilityElementsHidden
-      style={{
-        width: 7,
-        height: 17,
-        marginLeft: 2,
-        marginRight: 2,
-        borderRadius: 1.5,
-        backgroundColor: withAlpha(palette.foreground, 0.72),
-        opacity,
-      }}
-    />
-  );
-}
 
 /** The size already measured for `src`, or `null` while it is still being read. */
 function measuredSize(
@@ -422,6 +449,9 @@ export function MarkdownBody(props: {
   breaks?: boolean;
   /** HTML in the text reads as markup; T3 Code's user rows turn it off. */
   html?: boolean;
+  /** Optional directory for resolving relative file links (used when previewing
+   * a Markdown file so sibling links resolve beside that file). */
+  baseDir?: string | null;
 }) {
   /* Everything is read from `props` where it is drawn: a reply that streams into
    * the same text view grows through these bindings, not through a new element. */
@@ -461,9 +491,10 @@ export function MarkdownBody(props: {
       classes={MARKDOWN_CLASSES}
       selectable
       links="report"
-      streamingCaret={props.streaming ? <StreamingCaret /> : undefined}
+      contextMenu={markdownContextMenu()}
       renderImage={(image) => <MarkdownImage image={image} />}
-      onLinkPress={(event) => openMarkdownLink(event.url)}
+      onLinkPress={(event) => openMarkdownLink(event.url, props.baseDir)}
+      onContextMenuSelect={(event) => handleMarkdownContextMenu(event, props.baseDir)}
       onImagePress={pressImage}
       codeBlockActions={[{ id: "copy", label: t("markdown.copyCode") }]}
       style={{

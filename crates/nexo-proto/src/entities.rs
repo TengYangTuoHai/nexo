@@ -1291,6 +1291,41 @@ pub struct ImageFile {
     pub data: String,
 }
 
+/// What kind of filesystem entry a `threads.readFile` preview resolved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadFileKind {
+    Text,
+    Image,
+    Binary,
+    Directory,
+}
+
+/// One file (or directory) a Markdown link named, read by the daemon for in-app
+/// preview across local, remote SSH and mobile clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadFile {
+    pub thread_id: ThreadId,
+    /// The resolved canonical absolute path on the daemon's machine.
+    pub path: String,
+    /// Workspace-relative display path when the entry sits inside the thread's
+    /// workspace; `None` when outside it or when the thread has no workspace.
+    pub display_path: Option<String>,
+    pub kind: ThreadFileKind,
+    pub mime_type: String,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// Whether `text` was capped at the preview byte budget.
+    pub truncated: bool,
+    /// UTF-8 text when `kind == ThreadFileKind::Text`.
+    pub text: Option<String>,
+    /// Base64 image bytes when `kind == ThreadFileKind::Image`.
+    pub data: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
 /// What the agent has queued for itself. Pi's queue is a list of plain strings,
 /// so the daemon mints an id per row and keeps it while a rewrite leaves the same
 /// text in the same queue — otherwise a row being edited would jump to another

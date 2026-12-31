@@ -159,6 +159,10 @@ const METHOD_CAPABILITIES: Partial<Record<Method, CapabilityRequirement>> = {
     capability: "imageFiles",
     message: "This environment's daemon needs an update to show images by path.",
   },
+  "threads.readFile": {
+    capability: "readFiles",
+    message: "This environment's daemon needs an update to preview files by path.",
+  },
   "usage.list": {
     capability: "usageHistory",
     message: "This environment's daemon needs an update to show usage.",

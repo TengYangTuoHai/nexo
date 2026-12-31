@@ -285,6 +285,56 @@ impl Bootstrap {
             Err(message) => json_of(error_payload("QR_FAILED", &message)),
         }
     }
+
+    /// Opens an existing absolute path on this machine in its default desktop app.
+    pub async fn open_path(this: Instance<Self>, path: String) -> String {
+        let _ = this;
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            let _ = path;
+            return json_of(error_payload(
+                "UNSUPPORTED",
+                "Opening local files is only supported on desktop.",
+            ));
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let report = blocking(move || {
+                nexo_core::platform::open_local_path(std::path::Path::new(&path))
+            })
+            .await;
+            match report {
+                Ok(Ok(())) => json_of(serde_json::json!({ "ok": true })),
+                Ok(Err(message)) => json_of(error_payload("OPEN_FAILED", &message)),
+                Err(_) => json_of(error_payload("BLOCKED", "the open-path task was cancelled")),
+            }
+        }
+    }
+
+    /// Reveals an existing absolute path on this machine in the OS file manager.
+    pub async fn reveal_path(this: Instance<Self>, path: String) -> String {
+        let _ = this;
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            let _ = path;
+            return json_of(error_payload(
+                "UNSUPPORTED",
+                "Revealing local files is only supported on desktop.",
+            ));
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let report = blocking(move || {
+                nexo_core::platform::reveal_local_path(std::path::Path::new(&path))
+            })
+            .await;
+            match report {
+                Ok(Ok(())) => json_of(serde_json::json!({ "ok": true })),
+                Ok(Err(message)) => json_of(error_payload("REVEAL_FAILED", &message)),
+                Err(_) => json_of(error_payload("BLOCKED", "the reveal-path task was cancelled")),
+            }
+        }
+    }
 }
 
 /// Environments on other machines: what is saved, and the SSH tunnel to one.
@@ -990,6 +1040,16 @@ impl Bootstrap {
     }
 
     pub fn pairing_qr(&mut self, _link: String, _max_px: u32) -> String {
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn open_path(this: Instance<Self>, _path: String) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn reveal_path(this: Instance<Self>, _path: String) -> String {
+        let _ = this;
         "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
     }
 }

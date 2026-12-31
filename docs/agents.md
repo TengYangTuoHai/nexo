@@ -50,6 +50,15 @@ image already has, and the transcript draws both from a `data:` URI. Only a regu
 file whose own bytes are an image this build reads is answered, so a reply that names
 a document, a directory or a device is refused rather than boxed.
 
+Clickable file links in Markdown (`[name](file:///…)`, `[name](src/a.ts#L10-L20)`,
+or relative/absolute paths) go through the same boundary (`threads.readFile`): the
+daemon resolves `~/` and relative paths against the thread's workspace and classifies
+the target as UTF-8 text (capped to a bounded preview prefix when large), an image,
+a binary file, or a directory, so desktop, remote SSH and mobile clients all open the
+same in-app preview. On a desktop connected to the local environment, the preview
+also offers opening the resolved file in its default OS app or revealing it in the
+file manager through `nexo-core`, keeping subprocesses behind the native boundary.
+
 The epoch on a source record is not a label. `source_records` dedupes by
 `(epoch, epoch_seq)` and keeps that key for the life of the state directory, so an
 epoch has to name one process generation for good: a generation that restarts at 1
