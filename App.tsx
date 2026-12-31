@@ -1,6 +1,6 @@
 import { cleanup, computed, effect, Image, keymap, lifecycle, localeSettings, mount, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ScrollEvent } from "nsh";
-import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup, Toggle } from "nsh/base";
 import { currentWindow, focusedWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 
 import { startupProblem } from "./src/startupProblem";
@@ -30,20 +30,24 @@ import { agentMark } from "./src/agents";
 import { completionToken } from "./src/composerCompletion";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { ClosingPresence } from "./src/ui/presence";
-import { TerminalPanel } from "./src/terminalPanel";
+import { RightPanel } from "./src/rightPanel";
 import type { TerminalShortcuts } from "./src/terminalPanel";
 import { AppNotifications } from "./src/notifications";
 import {
-  keepTerminalPanelWidth,
-  restoreTerminalPanelWidth,
-  TERMINAL_PANEL_MIN_WIDTH,
-  terminalPanelOpen,
-  terminalPanelWidth,
-  toggleTerminalPanel,
-} from "./src/terminalPanelState";
+  activeRightPanelTab,
+  closeRightPanel,
+  dismissRightPanelFileTab,
+  keepRightPanelWidth,
+  openRightPanelTab,
+  restoreRightPanelWidth,
+  RIGHT_PANEL_MIN_WIDTH,
+  rightPanelWidth,
+  toggleRightPanelTab,
+} from "./src/rightPanelState";
+import type { RightPanelTab } from "./src/rightPanelState";
 import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./src/theme";
-import { MOTION, duration } from "./src/motion";
+import { EASE, MOTION, SCALE, duration, motionAllowed } from "./src/motion";
 import { apple, mobile } from "./src/platform";
 import { MobileShell } from "./src/mobile/Shell";
 import { appLanguage, restoreAppLanguage } from "./src/i18n";
@@ -251,6 +255,7 @@ import {
   PiMark,
   IconButton,
   SectionHeader,
+  focusRing,
   tip,
 } from "./src/ui";
 import { QueuedRuns } from "./src/queuedRuns";
@@ -269,9 +274,6 @@ import { Transcript } from "./src/transcript";
 import { Composer } from "./src/composerView";
 import { SendFlightLayer } from "./src/sendFlightLayer";
 import { DialogAction } from "./src/ui";
-import { WorkspaceChangesPanel } from "./src/workspaceChangesPanel";
-import { ProjectScriptsPanel } from "./src/projectScriptsPanel";
-import { FilePreviewPanel } from "./src/filePreviewPanel";
 import { activeFilePreviewTarget, closeFilePreview, onFilePreviewOpen } from "./src/filePreview";
 import { MessageSearchPanel } from "./src/messageSearchPanel";
 import terminalIcon from "./assets/icons/terminal.svg";
@@ -287,40 +289,49 @@ const terminalThreadKey = computed(() => {
   return shell === null ? null : JSON.stringify([shell.environmentId, shell.id]);
 });
 function DesktopShell() {
-  const workspacePanel = signal<"changes" | "scripts" | "file" | null>(null);
-  const activeWorkspacePanel = computed(() => {
-    const panel = workspacePanel();
-    return panel === "file" && activeFilePreviewTarget() === null ? null : panel;
-  });
   const messageSearchOpen = signal(false);
   const terminalShortcuts = signal<TerminalShortcuts | null>(null);
   const showTranscript = computed(() =>
     threadLoading() || pendingSubmissionEcho() !== null || liveRow() !== null
     || canLoadOlderMessages() || transcript().length > 0);
-  const terminalOpen = () => activeWorkspacePanel() === null && terminalPanelOpen(terminalThreadKey());
+  const hasFilePreview = computed(() => activeFilePreviewTarget() !== null);
+  const activeRightTab = computed(() =>
+    activeRightPanelTab(terminalThreadKey(), hasFilePreview()));
+  const rightPanelOpen = computed(() => activeRightTab() !== null);
   const toggleTerminal = () => {
     const key = terminalThreadKey();
     if (key === null) return;
-    if (activeWorkspacePanel() === null || !terminalPanelOpen(key)) toggleTerminalPanel(key);
-    if (workspacePanel() === "file") closeFilePreview();
-    workspacePanel.set(null);
+    toggleRightPanelTab(key, "terminal", hasFilePreview());
   };
-  const openWorkspacePanel = (panel: "changes" | "scripts" | "file") => {
+  const toggleChanges = () => {
     const key = terminalThreadKey();
-    if (key !== null && terminalPanelOpen(key)) toggleTerminalPanel(key);
-    if (panel !== "file" && workspacePanel() === "file") closeFilePreview();
-    workspacePanel.set(panel);
+    if (key === null) return;
+    toggleRightPanelTab(key, "changes", hasFilePreview());
   };
-  const closeWorkspacePanel = () => {
-    if (workspacePanel() === "file") closeFilePreview();
-    workspacePanel.set(null);
+  const selectRightTab = (tab: RightPanelTab) => {
+    const key = terminalThreadKey();
+    if (key === null) return;
+    openRightPanelTab(key, tab, hasFilePreview());
   };
-  cleanup(onFilePreviewOpen(() => openWorkspacePanel("file")));
+  const closeRightSidebar = () => {
+    const key = terminalThreadKey();
+    if (key === null) return;
+    if (closeRightPanel(key, hasFilePreview())) closeFilePreview();
+  };
+  const closeFilePreviewTab = () => {
+    const key = terminalThreadKey();
+    closeFilePreview();
+    if (key !== null) dismissRightPanelFileTab(key);
+  };
+  cleanup(onFilePreviewOpen((target) => {
+    const key = JSON.stringify([target.environmentId, target.threadId]);
+    openRightPanelTab(key, "file", true);
+  }));
   const openProjectScripts = () => {
+    const key = terminalThreadKey();
     detailsOpen.set(false);
-    openWorkspacePanel("scripts");
+    if (key !== null) openRightPanelTab(key, "scripts", hasFilePreview());
   };
-  const changesWidth = () => Math.max(248, Math.min(540, (windowSize().width - (sidebarOpen() ? sidebarWidth() : 0)) * 0.47));
   /* NSH 0.5's window model: the main window's ref, taken while the app renders, and
    * the bar asked of it from an effect — the window exists by then, and the request
    * is one the platform may answer with its own height (`barHeight()` reads back). */
@@ -344,7 +355,7 @@ function DesktopShell() {
   });
 
   startEnvironments();
-  void restoreTerminalPanelWidth();
+  void restoreRightPanelWidth();
   /* The app updates itself beside everything else: once per launch, off the
    * render path, and quiet — a release it finds is downloaded and waits for the
    * quit, whatever else this window is doing. */
@@ -587,8 +598,8 @@ function DesktopShell() {
       cancelQueueEdit();
       return;
     }
-    if (activeWorkspacePanel() === "file") {
-      closeWorkspacePanel();
+    if (activeRightTab() === "file") {
+      closeFilePreviewTab();
       return;
     }
     /* A question Pi asked is the first thing Esc leaves: the run is waiting on it,
@@ -653,11 +664,13 @@ function DesktopShell() {
         >
           <Sidebar openMessageSearch={() => messageSearchOpen.set(true)} />
         </ResizablePanel>
-        <ResizablePanel minSize={terminalOpen() ? 380 : 100} style={{ flexDirection: "row", backgroundColor: palette.background }}>
+        <ResizablePanel minSize={rightPanelOpen() ? 380 : 100} class="flex-col" style={{ backgroundColor: palette.background }}>
         <View testID="chat-column" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
         <TopBar
-          changesOpen={activeWorkspacePanel() === "changes"}
-          toggleChanges={() => activeWorkspacePanel() === "changes" ? closeWorkspacePanel() : openWorkspacePanel("changes")}
+          activeRightTab={activeRightTab()}
+          rightPanelOpen={rightPanelOpen()}
+          toggleTerminal={toggleTerminal}
+          toggleChanges={toggleChanges}
         />
         {/* Typing while the transcript or an overlay here holds the keyboard
          * goes to the composer's input (its first input), not the view. */}
@@ -719,45 +732,34 @@ function DesktopShell() {
           <SendFlightLayer />
         </View>
         </View>
-        <If when={activeWorkspacePanel() !== null && currentShell() !== null}>
-          <View style={{ width: changesWidth(), flexShrink: 0, borderLeftWidth: 1, borderLeftColor: palette.border }}>
-            <If when={activeWorkspacePanel() === "changes"}>
-              <WorkspaceChangesPanel threadId={activeThreadId()} close={closeWorkspacePanel} headerHeight={barHeight()} />
-            </If>
-            <If when={activeWorkspacePanel() === "scripts"}>
-              <ProjectScriptsPanel threadId={activeThreadId()} close={closeWorkspacePanel} headerHeight={barHeight()} />
-            </If>
-            <If when={activeWorkspacePanel() === "file"}>
-              <FilePreviewPanel close={closeWorkspacePanel} headerHeight={barHeight()} />
-            </If>
-          </View>
-        </If>
         </ResizablePanel>
         <ResizablePanel
           testID="right-panel"
           class="flex-col"
-          size={terminalPanelWidth()}
-          minSize={TERMINAL_PANEL_MIN_WIDTH}
-          maxSize={Math.max(TERMINAL_PANEL_MIN_WIDTH, windowSize().width - (sidebarOpen() ? sidebarWidth() : 0) - 380)}
+          size={rightPanelWidth()}
+          minSize={RIGHT_PANEL_MIN_WIDTH}
+          maxSize={Math.max(RIGHT_PANEL_MIN_WIDTH, windowSize().width - (sidebarOpen() ? sidebarWidth() : 0) - 380)}
           fixed
-          visible={terminalOpen()}
-          onResize={(event) => keepTerminalPanelWidth(event.size)}
+          visible={rightPanelOpen()}
+          onResize={(event) => keepRightPanelWidth(event.size)}
         >
-          <Each of={terminalOpen() && terminalThreadKey() !== null ? [terminalThreadKey()!] : []} key={(key) => key}>
-            {(key) => {
-              const shell = currentShell()!;
-              return <TerminalPanel
-                threadId={shell.id}
-                environmentId={shell.environmentId}
-                threadKey={key()}
-                toolbarHeight={barHeight()}
-                close={toggleTerminal}
-                onKeyboardFocus={(actions) => terminalShortcuts.set(actions)}
-                onAddContext={(session, selected) =>
-                  addDraftTerminalContext(key(), session.id, t("terminal.label", { number: session.number }), selected)}
-              />;
-            }}
-          </Each>
+          <If when={activeRightTab() !== null && terminalThreadKey() !== null && currentShell() !== null}>
+            <RightPanel
+              threadId={currentShell()!.id}
+              environmentId={currentShell()!.environmentId}
+              threadKey={terminalThreadKey()!}
+              activeTab={activeRightTab()!}
+              headerHeight={barHeight()}
+              hasFileTab={activeFilePreviewTarget() !== null}
+              fileTabTooltip={activeFilePreviewTarget()?.rawPath ?? null}
+              onSelectTab={selectRightTab}
+              onCloseFileTab={closeFilePreviewTab}
+              onClose={closeRightSidebar}
+              onTerminalKeyboardFocus={(actions) => terminalShortcuts.set(actions)}
+              onAddTerminalContext={(key, session, selected) =>
+                addDraftTerminalContext(key, session.id, t("terminal.label", { number: session.number }), selected)}
+            />
+          </If>
         </ResizablePanel>
       </ResizablePanelGroup>
       <If when={messageSearchOpen()}>
@@ -1117,9 +1119,14 @@ function Sidebar(props: { openMessageSearch: () => void }) {
  * and nothing else. The project item starts a thread in that project, the title
  * opens the thread's menu, a double click renames it in place, and a right click
  * anywhere on the breadcrumb opens the menu at the pointer. T3 Code's panel controls
- * sit at the right edge: thread details and workspace changes.
+ * sit at the right edge: thread details, terminal and workspace changes.
  * Every signal is read where it is used, never held in a local. */
-function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
+function TopBar(props: {
+  activeRightTab: RightPanelTab | null;
+  rightPanelOpen: boolean;
+  toggleTerminal: () => void;
+  toggleChanges: () => void;
+}) {
   const editing = () => renamingTitle();
   const project = () => {
     const shell = currentShell();
@@ -1134,7 +1141,7 @@ function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
         flexDirection: "row",
         alignItems: "center",
         paddingLeft: sidebarOpen() ? GUTTER : titleBar().left + 8,
-        paddingRight: GUTTER,
+        paddingRight: props.rightPanelOpen ? GUTTER : Math.max(GUTTER, (titleBar().right ?? 0) + 10),
       }}
     >
       <If when={!sidebarOpen()}>
@@ -1254,11 +1261,20 @@ function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
           onPress={toggleDetails}
         />
         <HeaderToggle
+          id="terminal-drawer"
+          src={terminalIcon}
+          label={t("header.terminal")}
+          tooltip={t("header.terminalShortcut", { shortcut: apple ? "⌘J" : "Ctrl+J" })}
+          disabled={currentShell() === null}
+          pressed={props.activeRightTab === "terminal" && currentShell() !== null}
+          onPress={props.toggleTerminal}
+        />
+        <HeaderToggle
           id="right-panel"
           src={panelRightIcon}
           label={t("changes.title")}
           disabled={currentShell() === null}
-          pressed={props.changesOpen && currentShell() !== null}
+          pressed={props.activeRightTab === "changes" && currentShell() !== null}
           onPress={props.toggleChanges}
         />
       </View>
@@ -1488,29 +1504,41 @@ function DetailsRow(props: {
 }
 
 /* T3 Code's `Toggle variant="ghost" size="sm"`: 28pt square, 16pt icon at 80% of
- * the foreground, `--accent` (white at 4%) on hover and while pressed. A panel that
- * does not exist yet is disabled and says so in its tooltip. */
+ * the foreground, `--accent` (white at 4%) on hover and while pressed. Backed by
+ * `nsh/base`'s `Toggle` for keyboard activation, focus ring, and toggle role. */
 function HeaderToggle(props: {
   src: ImageAsset;
   /** What the toggle is, kept out of its words: a test finds it by this, whatever
    * language the UI shows. */
   id: string;
   label: string;
+  tooltip?: string;
   pressed?: boolean;
   disabled?: boolean;
   unavailable?: string;
   onPress: () => void;
 }) {
   const off = () => props.disabled === true;
+  const tipText = () =>
+    off()
+      ? (props.unavailable ?? t("header.unavailable", { label: props.label }))
+      : (props.tooltip ?? props.label);
   return (
-    <View
+    <Toggle
       testID={`header-toggle-${props.id}`}
-      onPress={props.onPress}
-      accessibilityLabel={props.label}
-      accessibilityState={{ pressed: props.pressed === true, disabled: off() }}
+      pressed={props.pressed === true}
       disabled={off()}
-      tooltip={tip(off() ? (props.unavailable ?? t("header.unavailable", { label: props.label })) : props.label)}
+      accessibilityLabel={props.label}
+      tooltip={tip(tipText())}
+      desktop={{ windowDrag: false }}
+      onChange={() => props.onPress()}
       hoverStyle={{ backgroundColor: palette.accent }}
+      pressedStyle={{ backgroundColor: palette.codeHeader }}
+      activeStyle={{
+        transform: motionAllowed() ? `scale(${SCALE.icon})` : undefined,
+        opacity: 0.9,
+      }}
+      focusVisibleStyle={focusRing()}
       style={{
         width: 28,
         height: 28,
@@ -1518,11 +1546,14 @@ function HeaderToggle(props: {
         alignItems: "center",
         justifyContent: "center",
         borderRadius: 8,
-        backgroundColor: props.pressed === true ? palette.accent : "transparent",
+        backgroundColor: "transparent",
+        transitionProperty: "background-color, transform, opacity",
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.settle,
       }}
     >
       <Image src={props.src} style={{ width: 16, height: 16, tintColor: off() ? palette.secondaryLabel : palette.foreground }} />
-    </View>
+    </Toggle>
   );
 }
 

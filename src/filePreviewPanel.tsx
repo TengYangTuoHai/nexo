@@ -258,7 +258,8 @@ export function FilePreviewPanel(props: {
             alignItems: "center",
             gap: 8,
             minHeight: props.headerHeight ?? 48,
-            paddingHorizontal: 12,
+            paddingLeft: 14,
+            paddingRight: 10,
             borderBottomWidth: 1,
             borderBottomColor: borderColor(),
           }}

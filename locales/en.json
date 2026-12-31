@@ -175,6 +175,8 @@
   },
   "header": {
     "threadDetails": "Thread details",
+    "terminal": "Terminal",
+    "terminalShortcut": "Terminal (%{shortcut})",
     "unavailable": "%{label} is unavailable",
     "newThreadIn": "New thread in %{project}",
     "status": "Status",
@@ -183,6 +185,15 @@
     "created": "Created",
     "noBranch": "no branch",
     "noSession": "no session yet"
+  },
+  "rightPanel": {
+    "tabsLabel": "Workspace panels",
+    "terminal": "Terminal",
+    "changes": "Changes",
+    "scripts": "Scripts",
+    "file": "File",
+    "close": "Close right panel",
+    "closeFile": "Close file preview"
   },
   "terminal": {
     "label": "Terminal %{number}",

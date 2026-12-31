@@ -56,13 +56,25 @@ export function WorkspaceChangesPanel(props: { threadId: string | null; close?: 
   return (
     <View testID="workspace-changes-panel" style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: android ? m3.surface : palette.card }}>
       <If when={!props.hideTitle || !delivery() || state.selected() !== null}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: props.headerHeight ?? 48, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: android ? m3.outlineVariant : palette.border }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: props.headerHeight ?? 48, paddingLeft: props.hideTitle && state.selected() === null ? 16 : 12, paddingRight: 10, borderBottomWidth: 1, borderBottomColor: android ? m3.outlineVariant : palette.border }}>
           <If when={state.selected() !== null}>
             <IconButton src={arrowLeft} label={t("changes.backToFiles")} testID="workspace-changes-back" onPress={state.closeFile} />
           </If>
-          <Text style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: "600", color: android ? m3.onSurface : palette.foreground, numberOfLines: 1 }}>
-            {props.hideTitle ? (state.selected()?.path ?? "") : t("changes.title")}
-          </Text>
+          <If when={!props.hideTitle || state.selected() !== null}>
+            <Text style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: "600", color: android ? m3.onSurface : palette.foreground, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+              {props.hideTitle ? (state.selected()?.path ?? "") : t("changes.title")}
+            </Text>
+          </If>
+          <If when={props.hideTitle && state.selected() === null}>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <If when={rows().length > 0}>
+                <Text style={{ fontSize: 12, fontWeight: "500", color: palette.mutedForeground, numberOfLines: 1 }}>
+                  {t("changes.entries", { count: rows().length })}
+                </Text>
+                <LineCounts added={state.totals().added} removed={state.totals().removed} />
+              </If>
+            </View>
+          </If>
           <If when={!delivery()}>
             <IconButton src={refreshIcon} label={t("changes.refresh")} testID="workspace-changes-refresh" onPress={state.refresh} />
           </If>
@@ -81,7 +93,7 @@ export function WorkspaceChangesPanel(props: { threadId: string | null; close?: 
         <If when={listNotice() !== ""}>
           <Notice id="workspace-changes-notice" text={listNotice()} error={state.summary().status === "error"} />
         </If>
-        <If when={rows().length > 0}>
+        <If when={!props.hideTitle && rows().length > 0}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 8 }}>
             <Text style={{ flex: 1, fontSize: 12, color: palette.mutedForeground }}>{t("changes.entries", { count: rows().length })}</Text>
             <LineCounts added={state.totals().added} removed={state.totals().removed} />

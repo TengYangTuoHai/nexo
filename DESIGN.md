@@ -130,7 +130,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Jump to a subagent card from the composer's subagent dock | the enclosing turn fold, process group and subagent card open in place and the list scrolls once to the row; none of ours, the list owns the scroll | same; the list jumps to the row |
 | A retry, plan or goal notice arrives | none: the daemon-owned line joins the flow with the layout commit, read in place like a status, not animated in | same |
 | A picture a reply's Markdown names arrives | none: the block takes no room until it is here, with the size its header states, then the picture is drawn at once, so the reply does not resize under the reader | same |
-| Click a file link in Markdown | desktop opens the file preview in the right workspace panel with the layout commit (yielding the terminal panel like workspace changes and scripts); mobile pushes the native `NavStack` preview page; if a line target was given, `Editor` jumps to that line with a static highlight and gutter mark | desktop panel joins at once; mobile follows system reduced motion; line highlight stays static |
+| Click a file link in Markdown | desktop opens the contextual `File` tab in the unified resizable right sidebar with the layout commit; mobile pushes the native `NavStack` preview page; if a line target was given, `Editor` jumps to that line with a static highlight and gutter mark | desktop panel joins at once; mobile follows system reduced motion; line highlight stays static |
 | Toggle Markdown preview / source, copy path, or open externally in file preview | content and copy check icon swap in place; hover wash and press scale come from `IconButton` / `Button` (`instant`, soft settle) | instant |
 | Hover a turn on the transcript minimap | the strip's scale and tone change, `instant`, ease-out, and its preview appears with the pointer | the strip changes at once; the preview appears at once |
 | Jump to a turn from the transcript minimap | the list scrolls once to the turn's row; none of ours, the list owns the scroll | the list jumps to the row |
@@ -155,6 +155,21 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A shelf opens or folds (Pinned, Active, Working, Settled, Archived) | the rows arrive or leave with the layout commit; no per-row wave, a person opens a shelf to read, not to watch | same |
 | A thread's status word changes | color and words; no motion, a value that ticks with runs | same |
 | A thread's menu opens | none of ours — NSH's menu | same |
+
+### Right sidebar (unified workspace panel)
+
+Terminal, workspace changes, project scripts, and contextual Markdown file previews share
+one resizable right sidebar per thread, with one persisted width and one top tab bar
+aligned to the window's title bar.
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| Hover or press a chat-header panel toggle (`Thread details`, `Terminal`, `Workspace changes`) or the right sidebar's close button | hover wash color `instant`, ease-out; press scales by `SCALE.icon`, `instant`, soft settle | instant; no scale |
+| Open or close the right sidebar | none: joins or leaves with the layout commit so an embedded PTY never receives intermediate resize frames | same |
+| Drag the resize handle between the chat column and the right sidebar | follows the pointer 1:1 in the same frame natively in `ResizablePanelGroup`; handle indicator highlights on hover and drag | same (direct manipulation) |
+| Switch tabs in the right sidebar (`Terminal`, `Changes`, `Scripts`, `File`) | `Tabs` native sliding pill indicator moves to the chosen tab (`spring_move`), tab foreground swaps in place, and the panel body swaps with the layout commit | indicator jumps to the chosen tab at once |
+| Hover or press a right sidebar tab | hover wash color `instant`, ease-out; press scales by `SCALE.press`, `instant`, soft settle | instant; no scale |
+| Contextual `File` tab appears or leaves when opening or closing a Markdown file link | none: joins or leaves the tab strip with the layout commit | same |
 
 ### Composer
 

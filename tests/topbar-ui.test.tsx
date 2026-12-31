@@ -135,8 +135,8 @@ test("the header once the sidebar is away", async () => {
 test("the panel controls at the header's right end", async () => {
   const app = await launchWithThread();
   expect(app.shows("id:header-toggle-thread-details")).toBe(true);
+  expect(app.shows("id:header-toggle-terminal-drawer")).toBe(true);
   expect(app.shows("id:header-toggle-right-panel")).toBe(true);
-  expect(app.shows("id:header-toggle-terminal-drawer")).toBe(false);
 
   await app.press("id:header-toggle-thread-details");
   await app.wait(600);
@@ -164,16 +164,121 @@ test("the panel controls at the header's right end", async () => {
     || app.texts().includes("No workspace changes.")
     || app.texts().includes("This workspace is outside a Git repository."));
   expect(app.shows("id:chat-column >> id:header-toggle-thread-details")).toBe(true);
+  expect(app.shows("id:chat-column >> id:header-toggle-terminal-drawer")).toBe(true);
   expect(app.shows("id:chat-column >> id:header-toggle-right-panel")).toBe(true);
   expect(app.shows("id:chat-column >> id:workspace-changes-panel")).toBe(false);
+  expect(app.shows("id:right-panel >> id:workspace-changes-panel")).toBe(true);
   await app.screenshot("shots/workspace-right-sidebar-open.png");
   await app.press("id:header-toggle-right-panel");
   await app.waitFor("id:workspace-changes-panel", { state: "gone" });
   await app.screenshot("shots/workspace-right-sidebar-closed.png");
 
-  await app.keyboard.press("mod+j");
+  await app.press("id:header-toggle-terminal-drawer");
   await app.waitFor("id:terminal-empty-new");
   await app.press("id:header-toggle-right-panel");
   await app.waitFor("id:terminal-empty-new", { state: "gone" });
   await app.waitFor("id:workspace-changes-panel");
 });
+
+test("the unified right sidebar switches tabs cleanly in light, dark, and reduced motion", async () => {
+  for (const variant of [
+    { name: "light", appearance: "light" as const, reducedMotion: false },
+    { name: "dark", appearance: "dark" as const, reducedMotion: false },
+    { name: "reduced", appearance: "dark" as const, reducedMotion: true },
+  ]) {
+    const app = await open("../App.tsx", {
+      platform: "macos",
+      localeSettings: { languages: ["en-US"] },
+      width: 1280,
+      height: 820,
+      network: "live",
+      reducedMotion: variant.reducedMotion,
+      storage: { theme_appearance: variant.appearance },
+    });
+    await app.waitFor("id:composer-input");
+    await app.waitUntil(() => !app.texts().includes("Connecting to Nexo…"), { timeout: 30000 });
+    await app.wait(400);
+
+    // Send a prompt that yields clickable file links so all 4 right-sidebar tabs are exercised.
+    await app.type("id:composer-input", "show me clickable files");
+    await app.waitFor("id:composer-send", { timeout: 15000 });
+    await app.press("id:composer-send");
+    await app.waitFor("text:markdownLinks.ts", { timeout: 60000 });
+    await app.wait(400);
+
+    // 1. Header Terminal toggle opens the unified right sidebar on the Terminal tab.
+    expect(app.shows("id:header-toggle-terminal-drawer")).toBe(true);
+    await app.press("id:header-toggle-terminal-drawer");
+    await app.waitFor("id:terminal-empty-new", { timeout: 15000 });
+    expect(app.shows("id:right-panel >> id:unified-right-panel")).toBe(true);
+    expect(app.shows("id:right-panel-tab-terminal")).toBe(true);
+    expect(app.shows("id:right-panel-tab-changes")).toBe(true);
+    expect(app.shows("id:right-panel-tab-scripts")).toBe(true);
+    expect(app.shows("id:right-panel-tab-file")).toBe(false);
+    if (variant.name !== "reduced") {
+      await maybeShot(app, `shots/right-sidebar-terminal-${variant.name}.png`);
+    }
+
+    // 2. Switch to Workspace changes via the unified tab strip.
+    await app.press("id:right-panel-tab-changes");
+    await app.waitFor("id:workspace-changes-panel", { timeout: 15000 });
+    await app.waitUntil(() => app.shows("id:workspace-changes-files")
+      || app.texts().includes("No workspace changes.")
+      || app.texts().includes("This workspace is outside a Git repository."), { timeout: 15000 });
+    expect(app.shows("id:chat-column >> id:workspace-changes-panel")).toBe(false);
+    if (variant.name !== "reduced") {
+      await maybeShot(app, `shots/right-sidebar-changes-${variant.name}.png`);
+    }
+
+    // 3. Switch to Project scripts via the unified tab strip.
+    await app.press("id:right-panel-tab-scripts");
+    await app.waitFor("id:project-scripts-panel", { timeout: 15000 });
+    await app.wait(300);
+    if (variant.name !== "reduced") {
+      await maybeShot(app, `shots/right-sidebar-scripts-${variant.name}.png`);
+    }
+
+    // 4. Switch back to Terminal, then click a Markdown file link: opens contextual File tab.
+    await app.press("id:right-panel-tab-terminal");
+    await app.waitFor("id:terminal-empty-new", { timeout: 15000 });
+    await app.press("text:markdownLinks.ts");
+    await app.waitFor("id:file-preview-editor", { timeout: 15000 });
+    expect(app.shows("id:right-panel-tab-file")).toBe(true);
+    expect(app.shows("id:right-panel-tab-file-close")).toBe(true);
+    await app.wait(300);
+    if (variant.name !== "reduced") {
+      await maybeShot(app, `shots/right-sidebar-file-${variant.name}.png`);
+    }
+
+    // 5. Escape closes the File preview tab and returns cleanly to Terminal (previous tab).
+    await app.keyboard.press("Escape");
+    await app.waitFor("id:file-preview-panel", { state: "gone", timeout: 15000 });
+    await app.waitFor("id:terminal-empty-new", { timeout: 15000 });
+    expect(app.shows("id:right-panel-tab-file")).toBe(false);
+
+    // 6. Close button on the unified right sidebar collapses it cleanly.
+    await app.press("id:right-panel-close");
+    await app.waitFor("id:unified-right-panel", { state: "gone", timeout: 15000 });
+
+    // 7. Thread details -> Project scripts still opens the unified right sidebar on Scripts.
+    await app.press("id:header-toggle-thread-details");
+    await app.waitFor("id:details-project-scripts", { timeout: 15000 });
+    await app.press("id:details-project-scripts");
+    await app.waitFor("id:project-scripts-panel", { timeout: 15000 });
+    expect(app.shows("id:thread-details-card")).toBe(false);
+
+    // 8. Pressing the Terminal header toggle switches to Terminal, and pressing again closes.
+    await app.press("id:header-toggle-terminal-drawer");
+    await app.waitFor("id:terminal-empty-new", { timeout: 15000 });
+    await app.press("id:header-toggle-terminal-drawer");
+    await app.waitFor("id:unified-right-panel", { state: "gone", timeout: 15000 });
+  }
+}, 240_000);
+
+async function maybeShot(app: Awaited<ReturnType<typeof open>>, path: string) {
+  try {
+    await app.screenshot(path);
+  } catch (error) {
+    if (!String(error).includes("screenshot needs a real platform")) throw error;
+  }
+}

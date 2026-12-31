@@ -175,6 +175,8 @@
   },
   "header": {
     "threadDetails": "线程详情",
+    "terminal": "终端",
+    "terminalShortcut": "终端 (%{shortcut})",
     "unavailable": "%{label} 不可用",
     "newThreadIn": "在 %{project} 中新建线程",
     "status": "状态",
@@ -183,6 +185,15 @@
     "created": "创建时间",
     "noBranch": "无分支",
     "noSession": "尚无会话"
+  },
+  "rightPanel": {
+    "tabsLabel": "工作区面板",
+    "terminal": "终端",
+    "changes": "改动",
+    "scripts": "脚本",
+    "file": "文件",
+    "close": "关闭右侧面板",
+    "closeFile": "关闭文件预览"
   },
   "terminal": {
     "label": "终端 %{number}",

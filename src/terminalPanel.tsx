@@ -27,6 +27,7 @@ export function TerminalPanel(props: {
   environmentId: EnvironmentId;
   threadKey: string;
   toolbarHeight: number;
+  embedded?: boolean;
   close: () => void;
   onKeyboardFocus: (shortcuts: TerminalShortcuts | null) => void;
   onAddContext: (session: TerminalSession, text: string) => void;
@@ -160,7 +161,16 @@ export function TerminalPanel(props: {
   const splitDisabled = () => disabled() || current() === null || paneIds().length >= 4;
 
   return (
-    <View testID="thread-terminal-panel" style={{ flex: 1, minHeight: 0, borderLeftWidth: 1, borderColor: palette.border, backgroundColor: palette.background }}>
+    <View
+      testID="thread-terminal-panel"
+      style={{
+        flex: 1,
+        minHeight: 0,
+        borderLeftWidth: props.embedded === true ? 0 : 1,
+        borderColor: palette.border,
+        backgroundColor: palette.background,
+      }}
+    >
       <View style={{
         height: props.toolbarHeight, flexDirection: "row", alignItems: "center", gap: 4,
         paddingHorizontal: 8, borderBottomWidth: 1, borderColor: palette.border,
@@ -212,7 +222,9 @@ export function TerminalPanel(props: {
         </View>
         <IconButton testID="terminal-split" src={sideIcon} label={t("terminal.split")} disabled={splitDisabled()} onPress={() => split("horizontal")} />
         <IconButton testID="terminal-stack" src={stackIcon} label={t("terminal.stack")} disabled={splitDisabled()} onPress={() => split("vertical")} />
-        <IconButton testID="terminal-hide" src={closeIcon} label={t("terminal.hide")} onPress={props.close} />
+        <If when={props.embedded !== true}>
+          <IconButton testID="terminal-hide" src={closeIcon} label={t("terminal.hide")} onPress={props.close} />
+        </If>
       </View>
       <If when={unavailable()}>
         <View style={{ flex: 1, padding: 20, alignItems: "center", justifyContent: "center" }}>

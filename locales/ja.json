@@ -175,6 +175,8 @@
   },
   "header": {
     "threadDetails": "スレッドの詳細",
+    "terminal": "ターミナル",
+    "terminalShortcut": "ターミナル (%{shortcut})",
     "unavailable": "%{label} は利用できません",
     "newThreadIn": "%{project} で新しいスレッド",
     "status": "ステータス",
@@ -183,6 +185,15 @@
     "created": "作成日時",
     "noBranch": "ブランチなし",
     "noSession": "セッションはまだありません"
+  },
+  "rightPanel": {
+    "tabsLabel": "ワークスペースパネル",
+    "terminal": "ターミナル",
+    "changes": "変更",
+    "scripts": "スクリプト",
+    "file": "ファイル",
+    "close": "右パネルを閉じる",
+    "closeFile": "ファイルプレビューを閉じる"
   },
   "terminal": {
     "label": "ターミナル %{number}",

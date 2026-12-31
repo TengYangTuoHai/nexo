@@ -162,6 +162,7 @@ export function IconButton(props: {
       onPress={props.onPress}
       disabled={props.disabled}
       tooltip={tip(props.label)}
+      desktop={{ windowDrag: false }}
       role="button"
       accessibilityLabel={props.label}
       accessibilityState={props.expanded === undefined ? undefined : { hasPopup: true, expanded: props.expanded }}
