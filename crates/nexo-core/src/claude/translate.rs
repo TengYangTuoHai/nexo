@@ -13,10 +13,13 @@
 //! tool call's output, and a `user` message the CLI injects for its own notices
 //! ("[Request interrupted by user]") is not something the person typed.
 
-use super::{ModelRow, State, TaskState};
+use super::{ModelRow, State, SubagentCall, SubagentState, TaskState};
+use crate::projection::raw;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const SUBCALL_OUTPUT_CHARS: usize = 2_000;
 
 /// The options a permission dialog offers. The daemon's answer is the label.
 pub const ALLOW_LABEL: &str = "Allow once";
@@ -223,7 +226,7 @@ fn task(state: &mut State, message: &Value) -> Vec<Value> {
             }
             _ => {}
         }
-        return vec![json!({
+        let mut records = vec![json!({
             "type": "job_update",
             "id": id,
             "label": task.label,
@@ -233,6 +236,15 @@ fn task(state: &mut State, message: &Value) -> Vec<Value> {
             "startedAt": task.started_at_ms,
             "completedAt": task.completed_at_ms,
         })];
+        let task_status = task.status.clone();
+        let task_detail = task.detail.clone();
+        let task_label = task.label.clone();
+        if let Some(update) =
+            sync_background_subagent_from_task(state, id, message, &task_label, &task_status, task_detail.as_deref())
+        {
+            records.push(update);
+        }
+        return records;
     }
     Vec::new()
 }
@@ -294,8 +306,7 @@ fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
         .and_then(Value::as_str)
         .filter(|parent| !parent.is_empty())
     {
-        capture_subagent(state, parent, message);
-        return Vec::new();
+        return capture_subagent_assistant(state, parent, message);
     }
     // The durable message is the authority on this step: a block still open on
     // the wire is superseded by the blocks it carries.
@@ -308,6 +319,7 @@ fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
     }
     let content = body.get("content").and_then(Value::as_array);
     let mut blocks = Vec::new();
+    let mut launched_subagents = Vec::new();
     for block in content.into_iter().flatten() {
         match block.get("type").and_then(Value::as_str).unwrap_or("") {
             "text" => {
@@ -326,11 +338,23 @@ fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
                 let Some(name) = block.get("name").and_then(Value::as_str) else {
                     continue;
                 };
+                let id = block.get("id").and_then(Value::as_str).unwrap_or_default();
+                let input = block.get("input").cloned().unwrap_or(Value::Null);
+                if !id.is_empty() && is_subagent_tool(name, &input) {
+                    let sub = init_subagent_state(name, &input);
+                    let details = subagent_details_value(&sub);
+                    state.subagents.insert(id.to_owned(), sub);
+                    launched_subagents.push(json!({
+                        "type": "tool_execution_update",
+                        "toolCallId": id,
+                        "details": details,
+                    }));
+                }
                 blocks.push(json!({
                     "type": "toolCall",
-                    "id": block.get("id").and_then(Value::as_str).unwrap_or_default(),
+                    "id": id,
                     "name": name,
-                    "arguments": block.get("input").cloned().unwrap_or(Value::Null),
+                    "arguments": input,
                 }));
             }
             _ => {}
@@ -352,6 +376,7 @@ fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
         row["stopReason"] = json!(stop_reason);
     }
     records.push(json!({ "type": "message_end", "message": row }));
+    records.extend(launched_subagents);
     records
 }
 
@@ -360,12 +385,12 @@ fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
 /// wrote, which is the transcript row for a queued prompt. The CLI's own notices
 /// arrive as plain text and are dropped.
 fn user(state: &mut State, message: &Value) -> Vec<Value> {
-    if message
+    if let Some(parent) = message
         .get("parent_tool_use_id")
         .and_then(Value::as_str)
-        .is_some_and(|parent| !parent.is_empty())
+        .filter(|parent| !parent.is_empty())
     {
-        return Vec::new();
+        return capture_subagent_user(state, parent, message);
     }
     let body = message.get("message").unwrap_or(&Value::Null);
     let Some(content) = body.get("content").and_then(Value::as_array) else {
@@ -380,25 +405,29 @@ fn user(state: &mut State, message: &Value) -> Vec<Value> {
         let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
             continue;
         };
-        let raw = block.get("content").cloned().unwrap_or(Value::Null);
-        let images = tool_result_images(&raw);
-        let subagent = state.subagents.remove(id).filter(|steps| !steps.is_empty());
-        let result = if images.is_empty() && subagent.is_none() {
-            raw
+        let failed = block
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let raw_content = block.get("content").cloned().unwrap_or(Value::Null);
+        let images = tool_result_images(&raw_content);
+        let subagent_details = finish_subagent_tool_result(state, id, failed, &raw_content, message);
+        let result = if images.is_empty() && subagent_details.is_none() {
+            raw_content
         } else {
-            let mut details = serde_json::Map::new();
+            let mut details = match subagent_details {
+                Some(Value::Object(map)) => map,
+                _ => serde_json::Map::new(),
+            };
             if !images.is_empty() {
                 details.insert("images".to_owned(), Value::Array(images));
             }
-            if let Some(steps) = subagent {
-                details.insert("subagent".to_owned(), json!({ "steps": steps }));
-            }
-            json!({ "content": raw, "details": Value::Object(details) })
+            json!({ "content": raw_content, "details": Value::Object(details) })
         };
         results.push(json!({
             "type": "tool_execution_end",
             "toolCallId": id,
-            "isError": block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+            "isError": failed,
             "result": result,
         }));
     }
@@ -415,44 +444,371 @@ fn user(state: &mut State, message: &Value) -> Vec<Value> {
     })]
 }
 
-/// Keeps one subagent assistant step for the call that spawned it. Claude tags
-/// every message inside a subagent with the parent `Task` / `Agent` tool call's
-/// id; those steps belong to that call's transcript, not to the main reply, so
-/// they are held until its tool result arrives and then attached as details.
-fn capture_subagent(state: &mut State, parent: &str, message: &Value) {
+fn is_subagent_tool(name: &str, input: &Value) -> bool {
+    if matches!(name, "Task" | "Agent" | "task" | "agent") {
+        return true;
+    }
+    input
+        .get("subagent_type")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        && input
+            .get("prompt")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn init_subagent_state(name: &str, input: &Value) -> SubagentState {
+    let prompt = text_field(input, "prompt");
+    let role = text_field(input, "description")
+        .or_else(|| text_field(input, "name"))
+        .or_else(|| {
+            prompt
+                .as_deref()
+                .map(|p| p.lines().next().unwrap_or("").trim().chars().take(80).collect())
+        })
+        .unwrap_or_else(|| name.to_owned());
+    let kind = text_field(input, "subagent_type");
+    let model = text_field(input, "model");
+    let background = input
+        .get("run_in_background")
+        .or_else(|| input.get("background"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    SubagentState {
+        id: None,
+        role,
+        kind,
+        model,
+        prompt,
+        status: "running",
+        activity: None,
+        background,
+        steps: Vec::new(),
+        subcalls: Vec::new(),
+    }
+}
+
+fn subagent_details_value(sub: &SubagentState) -> Value {
+    let mut info = serde_json::Map::new();
+    if let Some(id) = &sub.id
+        && !id.is_empty()
+    {
+        info.insert("id".to_owned(), json!(id));
+    }
+    if !sub.role.is_empty() {
+        info.insert("role".to_owned(), json!(sub.role));
+    }
+    if let Some(kind) = &sub.kind {
+        info.insert("kind".to_owned(), json!(kind));
+    }
+    if let Some(model) = &sub.model {
+        info.insert("model".to_owned(), json!(model));
+    }
+    if let Some(prompt) = &sub.prompt {
+        info.insert("prompt".to_owned(), json!(prompt));
+    }
+    info.insert(
+        "status".to_owned(),
+        json!(if sub.status.is_empty() { "running" } else { sub.status }),
+    );
+    if sub.background {
+        info.insert("background".to_owned(), json!(true));
+    }
+    if let Some(activity) = &sub.activity
+        && !activity.is_empty()
+    {
+        info.insert("activity".to_owned(), json!(activity));
+    }
+    if !sub.steps.is_empty() {
+        info.insert("steps".to_owned(), Value::Array(sub.steps.clone()));
+    }
+    let mut details = serde_json::Map::new();
+    details.insert("subagent".to_owned(), Value::Object(info));
+    if !sub.subcalls.is_empty() {
+        let calls: Vec<Value> = sub
+            .subcalls
+            .iter()
+            .map(|call| {
+                json!({
+                    "id": call.id,
+                    "parentId": call.parent_id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                    "state": call.state,
+                    "output": call.output,
+                    "details": Value::Null,
+                    "startedAtMs": call.started_at_ms,
+                    "endedAtMs": call.ended_at_ms,
+                })
+            })
+            .collect();
+        details.insert("subCalls".to_owned(), Value::Array(calls));
+    }
+    Value::Object(details)
+}
+
+/// Captures one subagent assistant step for the `Task` / `Agent` call that
+/// spawned it and emits a live `tool_execution_update` so the UI shows what the
+/// subagent is doing while it runs, without leaking child messages into the
+/// main transcript.
+fn capture_subagent_assistant(state: &mut State, parent: &str, message: &Value) -> Vec<Value> {
     let body = message.get("message").unwrap_or(&Value::Null);
     let Some(content) = body.get("content").and_then(Value::as_array) else {
-        return;
+        return Vec::new();
     };
-    let mut steps = Vec::new();
+    let now = now_ms();
+    let entry = state.subagents.entry(parent.to_owned()).or_insert_with(|| SubagentState {
+        status: "running",
+        ..SubagentState::default()
+    });
+    if entry.status.is_empty() {
+        entry.status = "running";
+    }
+    if entry.model.is_none()
+        && let Some(model) = body
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+    {
+        entry.model = Some(model.to_owned());
+    }
+    let mut changed = false;
     for block in content {
         match block.get("type").and_then(Value::as_str).unwrap_or("") {
             "text" => {
                 let text = block.get("text").and_then(Value::as_str).unwrap_or("");
-                if !text.trim().is_empty() {
-                    steps.push(json!({ "kind": "text", "text": text.trim() }));
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    entry.steps.push(json!({ "kind": "text", "text": trimmed }));
+                    if let Some(first) = trimmed.lines().next().map(str::trim).filter(|l| !l.is_empty()) {
+                        entry.activity = Some(first.chars().take(120).collect());
+                    }
+                    changed = true;
                 }
             }
             "tool_use" => {
                 let Some(name) = block.get("name").and_then(Value::as_str) else {
                     continue;
                 };
-                let summary = block
-                    .get("input")
-                    .and_then(tool_step_summary)
-                    .map_or(Value::Null, |summary| json!(summary));
-                steps.push(json!({ "kind": "call", "name": name, "text": summary }));
+                let input = block.get("input").cloned().unwrap_or(Value::Null);
+                let summary = tool_step_summary(&input);
+                entry.steps.push(json!({
+                    "kind": "call",
+                    "name": name,
+                    "text": summary.as_deref().map_or(Value::Null, |s| json!(s)),
+                }));
+                let call_id = block
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{parent}:sub:{}", entry.subcalls.len() + 1));
+                if !entry.subcalls.iter().any(|c| c.id == call_id) {
+                    entry.subcalls.push(SubagentCall {
+                        id: call_id,
+                        parent_id: parent.to_owned(),
+                        name: name.to_owned(),
+                        arguments: input,
+                        state: "running",
+                        output: None,
+                        started_at_ms: Some(now),
+                        ended_at_ms: None,
+                    });
+                }
+                entry.activity = Some(match summary {
+                    Some(s) => format!("{name} · {s}"),
+                    None => name.to_owned(),
+                });
+                changed = true;
             }
             _ => {}
         }
     }
-    if !steps.is_empty() {
-        state
-            .subagents
-            .entry(parent.to_owned())
-            .or_default()
-            .extend(steps);
+    if !changed {
+        return Vec::new();
     }
+    vec![json!({
+        "type": "tool_execution_update",
+        "toolCallId": parent,
+        "details": subagent_details_value(entry),
+    })]
+}
+
+/// Captures a child `user` `tool_result` frame inside a Claude subagent and
+/// settles the matching nested sub-call live.
+fn capture_subagent_user(state: &mut State, parent: &str, message: &Value) -> Vec<Value> {
+    let body = message.get("message").unwrap_or(&Value::Null);
+    let Some(content) = body.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let Some(entry) = state.subagents.get_mut(parent) else {
+        return Vec::new();
+    };
+    let now = now_ms();
+    let mut changed = false;
+    for block in content {
+        if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+            continue;
+        }
+        let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let failed = block
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let output = raw::clip(&raw::result_text(block.get("content")), SUBCALL_OUTPUT_CHARS);
+        if let Some(sub) = entry.subcalls.iter_mut().find(|c| c.id == id) {
+            sub.state = if failed { "failed" } else { "done" };
+            if !output.is_empty() {
+                sub.output = Some(output);
+            }
+            sub.ended_at_ms = Some(now);
+            changed = true;
+        }
+    }
+    if !changed {
+        return Vec::new();
+    }
+    vec![json!({
+        "type": "tool_execution_update",
+        "toolCallId": parent,
+        "details": subagent_details_value(entry),
+    })]
+}
+
+fn extract_agent_id(raw_content: &Value, message: &Value) -> Option<String> {
+    if let Some(id) = message
+        .pointer("/toolUseResult/agentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(id.to_owned());
+    }
+    let text = raw::result_text(Some(raw_content));
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(pos) = lower.find("agentid") {
+            let after = &line[pos + "agentid".len()..];
+            let trimmed = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '=');
+            let token: String = trimmed
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+    }
+    None
+}
+
+fn is_async_subagent_launch(sub: Option<&SubagentState>, raw_content: &Value, message: &Value) -> bool {
+    if message.pointer("/toolUseResult/isAsync").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if message.pointer("/toolUseResult/status").and_then(Value::as_str) == Some("async_launched") {
+        return true;
+    }
+    if sub.is_some_and(|s| s.background) {
+        return true;
+    }
+    raw::result_text(Some(raw_content))
+        .trim_start()
+        .starts_with("Async agent launched")
+}
+
+fn finish_subagent_tool_result(
+    state: &mut State,
+    call_id: &str,
+    failed: bool,
+    raw_content: &Value,
+    message: &Value,
+) -> Option<Value> {
+    let mut sub = state.subagents.remove(call_id)?;
+    let async_launch = !failed && is_async_subagent_launch(Some(&sub), raw_content, message);
+    let agent_id = extract_agent_id(raw_content, message);
+    if let Some(ref aid) = agent_id {
+        sub.id = Some(aid.clone());
+    }
+    if async_launch {
+        sub.background = true;
+        sub.status = "running";
+        if let Some(aid) = agent_id {
+            state.subagent_by_agent_id.insert(aid, call_id.to_owned());
+        }
+        let details = subagent_details_value(&sub);
+        state.subagents.insert(call_id.to_owned(), sub);
+        return Some(details);
+    }
+    sub.status = if failed { "failed" } else { "completed" };
+    if !failed {
+        sub.activity = None;
+    }
+    for call in &mut sub.subcalls {
+        if call.state == "running" {
+            call.state = if failed { "failed" } else { "done" };
+        }
+    }
+    if sub.steps.is_empty() && sub.subcalls.is_empty() && sub.role.is_empty() {
+        return None;
+    }
+    Some(subagent_details_value(&sub))
+}
+
+fn sync_background_subagent_from_task(
+    state: &mut State,
+    task_id: &str,
+    message: &Value,
+    label: &str,
+    task_status: &str,
+    detail: Option<&str>,
+) -> Option<Value> {
+    let tool_use_id = message
+        .get("tool_use_id")
+        .or_else(|| message.get("toolUseId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| state.subagent_by_agent_id.get(task_id).cloned())
+        .or_else(|| state.subagents.contains_key(task_id).then(|| task_id.to_owned()))?;
+    let terminal = matches!(task_status, "completed" | "failed" | "killed");
+    let sub = state.subagents.get_mut(&tool_use_id)?;
+    if sub.id.is_none() {
+        sub.id = Some(task_id.to_owned());
+    }
+    if sub.role.is_empty() && !label.is_empty() {
+        sub.role = label.to_owned();
+    }
+    sub.status = match task_status {
+        "completed" => "completed",
+        "failed" => "failed",
+        "killed" => "cancelled",
+        _ => "running",
+    };
+    if let Some(d) = detail.filter(|s| !s.trim().is_empty()) {
+        if terminal {
+            sub.steps.push(json!({ "kind": "text", "text": d.trim() }));
+            sub.activity = None;
+        } else {
+            sub.activity = Some(d.trim().chars().take(120).collect());
+        }
+    } else if terminal {
+        sub.activity = None;
+    }
+    let details = subagent_details_value(sub);
+    if terminal {
+        state.subagents.remove(&tool_use_id);
+        state.subagent_by_agent_id.retain(|_, cid| cid != &tool_use_id);
+    }
+    Some(json!({
+        "type": "tool_execution_update",
+        "toolCallId": tool_use_id,
+        "details": details,
+    }))
 }
 
 /// One short line naming what a subagent tool call asked for, from the first
@@ -650,6 +1006,30 @@ fn result(state: &mut State, message: &Value) -> Vec<Value> {
             .get("is_error")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+    // Settle any foreground subagents whose tool_result never arrived (e.g.
+    // interrupted or errored turn); background subagents continue across turns.
+    let stale_fg: Vec<String> = state
+        .subagents
+        .iter()
+        .filter(|(_, sub)| !sub.background)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in stale_fg {
+        if let Some(mut sub) = state.subagents.remove(&id) {
+            sub.status = if failed { "failed" } else { "completed" };
+            sub.activity = None;
+            for call in &mut sub.subcalls {
+                if call.state == "running" {
+                    call.state = if failed { "failed" } else { "done" };
+                }
+            }
+            records.push(json!({
+                "type": "tool_execution_update",
+                "toolCallId": id,
+                "details": subagent_details_value(&sub),
+            }));
+        }
+    }
     let terminal = if failed {
         let detail = message
             .get("errors")
@@ -1295,7 +1675,13 @@ mod tests {
                 },
             }),
         );
-        assert!(records.is_empty());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["type"], json!("tool_execution_update"));
+        assert_eq!(records[0]["toolCallId"], json!("call-parent"));
+        assert_eq!(
+            records[0]["details"]["subagent"]["steps"][0],
+            json!({ "kind": "text", "text": "from the subagent" })
+        );
     }
 
     #[test]
@@ -1361,7 +1747,7 @@ mod tests {
     #[test]
     fn a_subagent_s_steps_travel_with_the_call_that_spawned_it() {
         let mut state = state();
-        let ignored = message(
+        let live = message(
             &mut state,
             &json!({
                 "type": "assistant",
@@ -1375,7 +1761,29 @@ mod tests {
                 },
             }),
         );
-        assert!(ignored.is_empty());
+        assert_eq!(live[0]["type"], json!("tool_execution_update"));
+        assert_eq!(live[0]["details"]["subCalls"][0]["id"], json!("sub-call"));
+        assert_eq!(live[0]["details"]["subCalls"][0]["state"], json!("running"));
+
+        let sub_done = message(
+            &mut state,
+            &json!({
+                "type": "user",
+                "parent_tool_use_id": "task-1",
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "sub-call",
+                        "content": [{ "type": "text", "text": "src/a.rs:1" }],
+                    }],
+                },
+            }),
+        );
+        assert_eq!(sub_done[0]["type"], json!("tool_execution_update"));
+        assert_eq!(sub_done[0]["details"]["subCalls"][0]["state"], json!("done"));
+        assert_eq!(sub_done[0]["details"]["subCalls"][0]["output"], json!("src/a.rs:1"));
+
         let records = message(
             &mut state,
             &json!({
@@ -1392,6 +1800,7 @@ mod tests {
             }),
         );
         assert_eq!(records[0]["type"], json!("tool_execution_end"));
+        assert_eq!(records[0]["result"]["details"]["subagent"]["status"], json!("completed"));
         assert_eq!(records[0]["result"]["details"]["subagent"]["steps"][0]["kind"], json!("text"));
         assert_eq!(
             records[0]["result"]["details"]["subagent"]["steps"][0]["text"],
@@ -1401,6 +1810,79 @@ mod tests {
             records[0]["result"]["details"]["subagent"]["steps"][1],
             json!({ "kind": "call", "name": "Grep", "text": "needle" })
         );
+        assert!(state.subagents.is_empty());
+    }
+
+    #[test]
+    fn a_background_subagent_stays_running_until_task_notification() {
+        let mut state = state();
+        let launch = message(
+            &mut state,
+            &json!({
+                "type": "assistant",
+                "parent_tool_use_id": null,
+                "message": {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "call-bg",
+                        "name": "Agent",
+                        "input": {
+                            "description": "Audit tests",
+                            "subagent_type": "Explore",
+                            "prompt": "Inspect tests/",
+                            "run_in_background": true
+                        }
+                    }],
+                },
+            }),
+        );
+        assert!(launch.iter().any(|r| r["type"] == json!("tool_execution_update") && r["toolCallId"] == json!("call-bg")));
+
+        let launched = message(
+            &mut state,
+            &json!({
+                "type": "user",
+                "parent_tool_use_id": null,
+                "toolUseResult": { "isAsync": true, "agentId": "agent-42" },
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "call-bg",
+                        "content": [{ "type": "text", "text": "Async agent launched successfully.\nagentId: agent-42" }],
+                    }],
+                },
+            }),
+        );
+        assert_eq!(launched[0]["result"]["details"]["subagent"]["status"], json!("running"));
+        assert_eq!(launched[0]["result"]["details"]["subagent"]["background"], json!(true));
+
+        let prog = message(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_progress",
+                "task_id": "agent-42",
+                "summary": "Reading test files",
+            }),
+        );
+        let sub_prog = prog.iter().find(|r| r["type"] == json!("tool_execution_update")).expect("subagent update");
+        assert_eq!(sub_prog["toolCallId"], json!("call-bg"));
+        assert_eq!(sub_prog["details"]["subagent"]["activity"], json!("Reading test files"));
+
+        let notif = message(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_notification",
+                "task_id": "agent-42",
+                "status": "completed",
+                "summary": "All tests pass",
+            }),
+        );
+        let sub_done = notif.iter().find(|r| r["type"] == json!("tool_execution_update")).expect("subagent done");
+        assert_eq!(sub_done["details"]["subagent"]["status"], json!("completed"));
         assert!(state.subagents.is_empty());
     }
 

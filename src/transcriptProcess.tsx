@@ -15,9 +15,13 @@ import {
 } from "nsh";
 import type { ImageAsset, JSX, ScrollRef } from "nsh";
 import { t } from "nsh/i18n";
+import botIcon from "../assets/icons/bot.svg";
+import checkIcon from "../assets/icons/check.svg";
+import circleAlertIcon from "../assets/icons/circle-alert.svg";
 import dshApiIcon from "../assets/icons/dsh-api.svg";
 import ellipsisIcon from "../assets/icons/ellipsis.svg";
-import { Icon } from "./ui";
+import minusIcon from "../assets/icons/minus.svg";
+import { Icon, WorkingSpinner } from "./ui";
 import dshBrowseIcon from "../assets/icons/dsh-browse.svg";
 import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
 import dshCodeIcon from "../assets/icons/dsh-code.svg";
@@ -47,6 +51,7 @@ import {
   firstLine,
   formatRunDuration,
   formatWorkingDuration,
+  isSubagentRunning,
   latestCompletedParagraphFirstLine,
   processGroupTitle,
   reasoningText,
@@ -56,6 +61,7 @@ import type {
   CallRow,
   ProcessActivity,
   ProcessRow,
+  SubagentStatus,
   SubagentStep,
   ThoughtRow,
   ToolImage,
@@ -146,6 +152,7 @@ const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
   edit: dshEditIcon,
   commands: dshApiIcon,
   code: dshCodeIcon,
+  subagent: botIcon,
   tools: dshSparkleIcon,
 };
 
@@ -156,6 +163,7 @@ const TOOL_ICONS: Record<ToolVariant, ImageAsset> = {
   write: dshEditIcon,
   edit: dshEditIcon,
   code: dshCodeIcon,
+  subagent: botIcon,
   others: dshSparkleIcon,
 };
 
@@ -845,10 +853,26 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
   const open = () => expandedCalls().includes(call().id);
   const hover = signal(false);
   const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
+  const active = computed(() =>
+    call().variant === "subagent" ? isSubagentRunning(call()) : call().running,
+  );
   const summary = computed(() => {
     const output = call().output;
     return call().failed && output !== undefined ? firstLine(output) : call().label;
   });
+  const subagentDuration = computed(() => {
+    const current = call();
+    if (current.variant !== "subagent") return "";
+    const started = current.startedAtMs ?? current.at;
+    if (started === null || started === undefined) return "";
+    if (active()) return formatWorkingDuration(Math.max(0, now() - started));
+    const ended = current.endedAtMs;
+    if (ended === null || ended === undefined || ended < started) return "";
+    return formatRunDuration(ended - started);
+  });
+  const subagentCallCount = computed(() =>
+    call().variant === "subagent" ? (call().subcalls?.length ?? 0) : 0,
+  );
   const diff = () => call().diff;
   const labelOnly = () => props.labelOnly === true;
 
@@ -935,7 +959,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
           hover={hover}
           color={color()}
         />
-        <If when={call().running}>
+        <If when={active()}>
           <ThinkSweep
             base={() => labelOnly()
               ? singleHeader(`tool-summary-${call().id}`, false)
@@ -945,10 +969,42 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
               : headerGroup(undefined, true)}
           />
         </If>
-        <If when={!call().running}>
+        <If when={!active()}>
           {labelOnly()
             ? singleHeader(`tool-summary-${call().id}`, false)
             : headerGroup(`tool-summary-${call().id}`, false)}
+        </If>
+        <If when={call().variant === "subagent" && (subagentCallCount() > 0 || subagentDuration() !== "")}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginLeft: 8, flexShrink: 0 }}>
+            <If when={subagentCallCount() > 0}>
+              <Text
+                style={{
+                  color: palette.mutedForeground,
+                  fontSize: 11,
+                  lineHeight: WORK_LINE_HEIGHT,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {subagentCallCount() === 1
+                  ? t("subagent.toolCalls.one", { count: 1 })
+                  : t("subagent.toolCalls.many", { count: subagentCallCount() })}
+              </Text>
+            </If>
+            <If when={subagentDuration() !== ""}>
+              <Text
+                testID={`tool-subagent-duration-${call().id}`}
+                style={{
+                  color: active() ? palette.primary : palette.mutedForeground,
+                  fontFamily: "monospace",
+                  fontVariant: ["tabular-nums"],
+                  fontSize: 11,
+                  lineHeight: WORK_LINE_HEIGHT,
+                }}
+              >
+                {subagentDuration()}
+              </Text>
+            </If>
+          </View>
         </If>
         <If when={(diff()?.added ?? 0) + (diff()?.removed ?? 0) > 0}>
           <View style={{ flexDirection: "row", marginLeft: 10, flexShrink: 0 }}>
@@ -988,6 +1044,7 @@ function ToolCard(props: { call: () => CallRow }) {
   const call = () => props.call();
   const variant = () => {
     const row = call();
+    if (row.variant === "subagent") return "subagent";
     if ((row.images?.length ?? 0) > 0) return "io";
     if (row.variant === "code" && row.code !== undefined) return "code";
     if (row.variant === "bash" && row.command !== undefined) return "terminal";
@@ -1000,6 +1057,7 @@ function ToolCard(props: { call: () => CallRow }) {
     <Each of={[variant()]} key={(kind) => kind}>
       {(kind) => {
         switch (kind()) {
+          case "subagent": return <SubagentCard call={call} />;
           case "code": return <CodeCard call={call} />;
           case "terminal": return <TerminalCard call={call} />;
           case "diff": return <DiffCard call={call} />;
@@ -1022,6 +1080,297 @@ function cardSurface() {
     borderRadius: 16,
     overflow: "hidden" as const,
   };
+}
+
+function subagentStatusColor(status: SubagentStatus): string {
+  switch (status) {
+    case "running": return palette.primary;
+    case "completed": return palette.success;
+    case "failed": return palette.error;
+    case "cancelled": return palette.mutedForeground;
+  }
+}
+
+function subagentStatusLabel(status: SubagentStatus): string {
+  return t(`subagent.status.${status}`);
+}
+
+/** A dedicated card for a delegated subagent: role, type/model/effort metadata,
+ * live status and elapsed duration, delegated prompt, nested tool calls,
+ * step trace and output. Images stay owned by `ProcessImages` below the chain. */
+function SubagentCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  const meta = () => call().subagentMeta;
+  const status = computed<SubagentStatus>(() => {
+    const m = meta();
+    if (m !== undefined) return m.status;
+    if (call().running) return "running";
+    return call().failed ? "failed" : "completed";
+  });
+  const active = computed(() => status() === "running");
+  const title = computed(() => meta()?.role || call().label || t("transcript.subagent"));
+  const subtitle = computed(() => {
+    const m = meta();
+    if (m === undefined) return "";
+    const parts: string[] = [];
+    if (m.kind) parts.push(m.kind);
+    if (m.model) parts.push(m.model);
+    if (m.effort) parts.push(m.effort);
+    if (m.background) parts.push(t("subagent.background"));
+    return parts.join(" · ");
+  });
+  const elapsed = computed(() => {
+    const current = call();
+    const started = current.startedAtMs ?? current.at;
+    if (started === null || started === undefined) return "";
+    if (active()) return formatWorkingDuration(Math.max(0, now() - started));
+    const ended = current.endedAtMs;
+    if (ended === null || ended === undefined || ended < started) return "";
+    return formatRunDuration(ended - started);
+  });
+  const prompt = computed(() => {
+    const text = meta()?.prompt?.trim() ?? "";
+    if (text === "" || text === title().trim()) return "";
+    return text;
+  });
+  const activity = computed(() => (active() ? (meta()?.activity?.trim() ?? "") : ""));
+  const subcalls = () => call().subcalls ?? [];
+  const steps = () => call().subagent ?? [];
+  const hasImages = () => (call().images?.length ?? 0) > 0;
+  const hasOutput = () => call().output !== undefined && call().output !== "";
+  const showOutput = computed(() =>
+    hasOutput() || (!hasImages() && subcalls().length === 0 && steps().length === 0),
+  );
+
+  return (
+    <View
+      testID={`tool-card-${call().id}`}
+      style={{ ...cardSurface(), borderWidth: 0.5, borderColor: palette.border, flexDirection: "column" }}
+    >
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingVertical: 8,
+          paddingHorizontal: 12,
+          backgroundColor: palette.codeHeader,
+        }}
+      >
+        <View style={{ width: 14, height: 14, alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <If when={active()}>
+            <WorkingSpinner size={12} tint={palette.primary} />
+          </If>
+          <If when={status() === "completed"}>
+            <Icon src={checkIcon} size={13} tint={palette.success} />
+          </If>
+          <If when={status() === "failed"}>
+            <Icon src={circleAlertIcon} size={13} tint={palette.error} />
+          </If>
+          <If when={status() === "cancelled"}>
+            <Icon src={minusIcon} size={13} tint={palette.mutedForeground} />
+          </If>
+        </View>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: "column", gap: 1 }}>
+          <Text
+            testID={`tool-subagent-role-${call().id}`}
+            style={{
+              color: palette.foreground,
+              fontSize: 12,
+              lineHeight: 16,
+              fontWeight: "600",
+              numberOfLines: 1,
+              textOverflow: "ellipsis",
+            }}
+          >
+            {title()}
+          </Text>
+          <If when={subtitle() !== ""}>
+            <Text
+              testID={`tool-subagent-meta-${call().id}`}
+              style={{
+                color: palette.mutedForeground,
+                fontSize: 11,
+                lineHeight: 15,
+                numberOfLines: 1,
+                textOverflow: "ellipsis",
+              }}
+            >
+              {subtitle()}
+            </Text>
+          </If>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <If when={elapsed() !== ""}>
+            <Text
+              style={{
+                color: palette.mutedForeground,
+                fontFamily: "monospace",
+                fontVariant: ["tabular-nums"],
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: IO_LINE_HEIGHT,
+              }}
+            >
+              {elapsed()}
+            </Text>
+          </If>
+          <View
+            style={{
+              backgroundColor: palette.codeBackground,
+              borderRadius: 999,
+              paddingHorizontal: 8,
+              paddingVertical: 1,
+            }}
+          >
+            <Text
+              testID={`tool-subagent-status-${call().id}`}
+              style={{
+                color: subagentStatusColor(status()),
+                fontSize: 11,
+                lineHeight: IO_LINE_HEIGHT,
+                fontWeight: "500",
+              }}
+            >
+              {subagentStatusLabel(status())}
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      <If when={activity() !== ""}>
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
+        <View style={{ paddingHorizontal: 12, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Text
+            testID={`tool-subagent-activity-${call().id}`}
+            style={{
+              color: palette.mutedForeground,
+              fontSize: 11,
+              lineHeight: 16,
+              flex: 1,
+              minWidth: 0,
+              numberOfLines: 1,
+              textOverflow: "ellipsis",
+            }}
+          >
+            {activity()}
+          </Text>
+        </View>
+      </If>
+
+      <If when={prompt() !== ""}>
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
+        <View style={{ flexDirection: "row", gap: 12, paddingHorizontal: 12, paddingVertical: 9, alignItems: "flex-start" }}>
+          <Text
+            style={{
+              color: palette.mutedForeground,
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: 17,
+              fontWeight: "600",
+              flexShrink: 0,
+            }}
+          >
+            {t("subagent.prompt")}
+          </Text>
+          <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 110 }}>
+            <Text
+              testID={`tool-subagent-prompt-${call().id}`}
+              style={{
+                color: palette.secondaryLabel,
+                fontSize: 12,
+                lineHeight: 17,
+              }}
+            >
+              {prompt()}
+            </Text>
+          </Scroll>
+        </View>
+      </If>
+
+      <If when={subcalls().length > 0}>
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
+        <View testID={`tool-subagent-calls-${call().id}`} style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 2 }}>
+          <Text
+            style={{
+              color: palette.mutedForeground,
+              fontSize: 11,
+              fontWeight: "600",
+              paddingHorizontal: 4,
+              paddingBottom: 2,
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            {subcalls().length === 1
+              ? t("subagent.toolCalls.one", { count: 1 })
+              : t("subagent.toolCalls.many", { count: subcalls().length })}
+          </Text>
+          <Each of={subcalls()} key={(sub) => sub.id}>
+            {(sub) => <ToolRowView call={sub} />}
+          </Each>
+        </View>
+      </If>
+
+      <If when={steps().length > 0}>
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
+        <View
+          testID={`tool-subagent-${call().id}`}
+          style={{ paddingHorizontal: 12, paddingVertical: 9, gap: 4 }}
+        >
+          <Text style={{ color: palette.mutedForeground, fontSize: 11, fontWeight: "600" }}>
+            {t("transcript.subagent")}
+          </Text>
+          <Scroll scrollsToTop={false} style={{ maxHeight: 160 }}>
+            <View style={{ gap: 3 }}>
+              <Each of={steps()} key={(_, index) => String(index)}>
+                {(step, index) => (
+                  <Text
+                    testID={`tool-subagent-step-${call().id}-${index()}`}
+                    style={{
+                      color: subagentStepIsCall(step()) ? palette.foreground : palette.mutedForeground,
+                      fontFamily: subagentStepIsCall(step()) ? "monospace" : undefined,
+                      fontSize: CARD_FONT_SIZE,
+                      lineHeight: IO_LINE_HEIGHT,
+                    }}
+                  >
+                    {subagentStepText(step())}
+                  </Text>
+                )}
+              </Each>
+            </View>
+          </Scroll>
+        </View>
+      </If>
+
+      <If when={showOutput()}>
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
+        <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
+          <Text
+            style={{
+              color: palette.mutedForeground,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: IO_LINE_HEIGHT,
+              flexShrink: 0,
+            }}
+          >
+            OUT
+          </Text>
+          <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 160 }}>
+            <Text
+              testID={`tool-subagent-output-${call().id}`}
+              style={{
+                color: status() === "failed" ? palette.error : palette.foreground,
+                fontFamily: "monospace",
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: IO_LINE_HEIGHT,
+              }}
+            >
+              {call().output ?? (active() ? t("transcript.running") : t("transcript.noOutput"))}
+            </Text>
+          </Scroll>
+        </View>
+      </If>
+    </View>
+  );
 }
 
 /** A `run_code` program: the source it ran, what it printed, and the tools it

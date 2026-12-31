@@ -15,6 +15,7 @@
 //!   settles, so running it on a dedicated worker keeps the stdout reader free
 //!   to stream `session/update` notifications and answer permission requests.
 
+mod subagents;
 mod translate;
 
 use crate::bridge::{BridgeError, MAX_RECORD_BYTES, Record, SlashCommand};
@@ -34,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use translate::{LocalImageRead, PendingDialog, QueueKind, RequestId, Session};
@@ -166,6 +167,8 @@ pub struct AgySession {
     jobs: Sender<TurnJob>,
     closed: Arc<AtomicBool>,
     child: Mutex<Option<Child>>,
+    subagent_wake: Arc<(Mutex<bool>, Condvar)>,
+    subagent_poller: Mutex<Option<JoinHandle<()>>>,
     reader: Mutex<Option<JoinHandle<()>>>,
     stderr_reader: Mutex<Option<JoinHandle<()>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -212,6 +215,7 @@ impl AgySession {
         });
         let state = Arc::new(Mutex::new(Session::new(config.work_mode.clone())));
         let closed = Arc::new(AtomicBool::new(false));
+        let subagent_wake = Arc::new((Mutex::new(false), Condvar::new()));
         let (job_tx, job_rx) = channel();
 
         let stderr_reader = spawn_stderr_reader(stderr, Arc::clone(&rpc));
@@ -221,7 +225,14 @@ impl AgySession {
             Arc::clone(&state),
             Arc::clone(&records),
             Arc::clone(&closed),
+            Arc::clone(&subagent_wake),
             config.cwd.clone(),
+        );
+        let subagent_poller = spawn_subagent_poller(
+            Arc::clone(&state),
+            Arc::clone(&records),
+            Arc::clone(&closed),
+            Arc::clone(&subagent_wake),
         );
 
         let init_result = rpc.request(
@@ -242,6 +253,8 @@ impl AgySession {
         );
         if let Err(err) = init_result {
             terminate_child(&rpc, &mut child, &closed);
+            wake_poller(&subagent_wake);
+            let _ = subagent_poller.join();
             let _ = reader.join();
             let _ = stderr_reader.join();
             return Err(err);
@@ -271,6 +284,8 @@ impl AgySession {
             Ok(value) => value,
             Err(err) => {
                 terminate_child(&rpc, &mut child, &closed);
+                wake_poller(&subagent_wake);
+                let _ = subagent_poller.join();
                 let _ = reader.join();
                 let _ = stderr_reader.join();
                 return Err(err);
@@ -284,6 +299,8 @@ impl AgySession {
             if session.session_id.is_empty() {
                 drop(session);
                 terminate_child(&rpc, &mut child, &closed);
+                wake_poller(&subagent_wake);
+                let _ = subagent_poller.join();
                 let _ = reader.join();
                 let _ = stderr_reader.join();
                 return Err("Antigravity opened a session without returning a sessionId".to_owned());
@@ -323,6 +340,8 @@ impl AgySession {
             jobs: job_tx,
             closed,
             child: Mutex::new(Some(child)),
+            subagent_wake,
+            subagent_poller: Mutex::new(Some(subagent_poller)),
             reader: Mutex::new(Some(reader)),
             stderr_reader: Mutex::new(Some(stderr_reader)),
             worker: Mutex::new(Some(worker)),
@@ -740,6 +759,7 @@ impl Transport for AgySession {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        wake_poller(&self.subagent_wake);
         let (session_id, abandoned) = {
             let mut state = self.state.lock().expect("agy state");
             state.closed = true;
@@ -776,6 +796,7 @@ impl Transport for AgySession {
         // so the threads finish on their own once the pipe closes.
         let deadline = std::time::Instant::now() + timeout;
         for slot in [
+            self.subagent_poller.lock().expect("agy subagent poller").take(),
             self.worker.lock().expect("agy worker").take(),
             self.reader.lock().expect("agy reader").take(),
             self.stderr_reader.lock().expect("agy stderr").take(),
@@ -857,12 +878,14 @@ pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
     let (records, _rx) = record_stream("agy-catalog".to_owned());
 
     let stderr_reader = spawn_stderr_reader(stderr, Arc::clone(&rpc));
+    let probe_wake = Arc::new((Mutex::new(false), Condvar::new()));
     let reader = spawn_stdout_reader(
         stdout,
         Arc::clone(&rpc),
         Arc::clone(&state),
         records,
         Arc::clone(&closed),
+        probe_wake,
         config.cwd.clone(),
     );
 
@@ -996,12 +1019,65 @@ fn run_turn(
     }
 }
 
+fn wake_poller(wake: &(Mutex<bool>, Condvar)) {
+    let (lock, cvar) = wake;
+    *lock.lock().expect("agy subagent wake") = true;
+    cvar.notify_one();
+}
+
+fn spawn_subagent_poller(
+    state: Arc<Mutex<Session>>,
+    records: RecordSink,
+    closed: Arc<AtomicBool>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
+) -> JoinHandle<()> {
+    let interval = Duration::from_millis(subagents::POLL_INTERVAL_MS);
+    std::thread::Builder::new()
+        .name("nexo-agy-subagents".to_owned())
+        .spawn(move || {
+            let (lock, cvar) = &*wake;
+            loop {
+                if closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                let (emitted, still_running) = {
+                    let mut session = state.lock().expect("agy state");
+                    if session.has_polling_subagents() {
+                        session.scan_subagents()
+                    } else {
+                        (Vec::new(), false)
+                    }
+                };
+                for record in emitted {
+                    records(record);
+                }
+                if closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut guard = lock.lock().expect("agy subagent wake");
+                if *guard {
+                    *guard = false;
+                    continue;
+                }
+                if still_running {
+                    let (next, _) = cvar.wait_timeout(guard, interval).expect("agy subagent wait");
+                    guard = next;
+                } else {
+                    guard = cvar.wait(guard).expect("agy subagent wait");
+                }
+                *guard = false;
+            }
+        })
+        .expect("spawn agy subagent poller")
+}
+
 fn spawn_stdout_reader<R: Read + Send + 'static>(
     stdout: R,
     rpc: Arc<RpcClient>,
     state: Arc<Mutex<Session>>,
     records: RecordSink,
     closed: Arc<AtomicBool>,
+    subagent_wake: Arc<(Mutex<bool>, Condvar)>,
     cwd: PathBuf,
 ) -> JoinHandle<()> {
     std::thread::Builder::new()
@@ -1046,9 +1122,11 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
                     }
                     (Some(method), None) => {
                         let params = value.get("params").cloned().unwrap_or(Value::Null);
-                        let mut translated = {
+                        let (mut translated, needs_poll) = {
                             let mut session = state.lock().expect("agy state");
-                            translate::notification(&mut session, method, &params)
+                            let translated = translate::notification(&mut session, method, &params);
+                            let needs_poll = session.has_polling_subagents();
+                            (translated, needs_poll)
                         };
                         if !translated.image_reads.is_empty() {
                             hydrate_local_image_reads(
@@ -1059,6 +1137,9 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
                         }
                         for record in translated.records {
                             records(record);
+                        }
+                        if needs_poll {
+                            wake_poller(&subagent_wake);
                         }
                     }
                     (Some(method), Some(req_id)) => {
@@ -1081,6 +1162,7 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
                 }
             }
             let was_closed = closed.swap(true, Ordering::SeqCst);
+            wake_poller(&subagent_wake);
             rpc.fail_all("Antigravity ACP server exited");
             let abandoned = {
                 let mut session = state.lock().expect("agy state");

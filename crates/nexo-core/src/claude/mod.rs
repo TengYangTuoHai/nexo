@@ -178,6 +178,34 @@ enum QueueKind {
     FollowUp,
 }
 
+/// One nested tool call observed inside a Claude Code subagent.
+#[derive(Debug, Clone, Default)]
+pub struct SubagentCall {
+    pub id: String,
+    pub parent_id: String,
+    pub name: String,
+    pub arguments: Value,
+    pub state: &'static str,
+    pub output: Option<String>,
+    pub started_at_ms: Option<i64>,
+    pub ended_at_ms: Option<i64>,
+}
+
+/// Live state tracked for one Claude Code subagent (`Task` / `Agent` tool call).
+#[derive(Debug, Clone, Default)]
+pub struct SubagentState {
+    pub id: Option<String>,
+    pub role: String,
+    pub kind: Option<String>,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub status: &'static str,
+    pub activity: Option<String>,
+    pub background: bool,
+    pub steps: Vec<Value>,
+    pub subcalls: Vec<SubagentCall>,
+}
+
 /// The session the reader thread and the commands share.
 #[derive(Debug, Default)]
 pub struct State {
@@ -215,10 +243,13 @@ pub struct State {
     queued_steering: VecDeque<QueuedPrompt>,
     queued_follow_up: VecDeque<QueuedPrompt>,
     next_queue: u64,
-    /// A subagent's assistant steps, keyed by the `Tool` call that spawned it
-    /// (`parent_tool_use_id`). Attached to that call's details when its result
-    /// arrives so the transcript can show what the subagent did.
-    pub subagents: HashMap<String, Vec<Value>>,
+    /// Live and background subagent states, keyed by the parent `Task` / `Agent`
+    /// tool call id (`parent_tool_use_id`). Streamed via `tool_execution_update`
+    /// while the subagent works, and finalized on its result (or `task_notification`
+    /// for async background launches).
+    pub subagents: HashMap<String, SubagentState>,
+    /// Background subagent `agentId` / `task_id` -> parent `Task` / `Agent` tool call id.
+    pub subagent_by_agent_id: HashMap<String, String>,
     /// Claude Code's background tasks, by the id its `task_*` messages use.
     tasks: HashMap<String, TaskState>,
     /// What the last assistant message's prompt and reply filled, and the

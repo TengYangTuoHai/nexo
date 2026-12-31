@@ -259,6 +259,11 @@ import {
   closeBackgroundTasks,
   isBackgroundTasksOpen,
 } from "./src/backgroundTasks";
+import {
+  SubagentDock,
+  closeSubagentDock,
+  isSubagentDockOpen,
+} from "./src/subagentDock";
 import { Transcript } from "./src/transcript";
 import { Composer } from "./src/composerView";
 import { SendFlightLayer } from "./src/sendFlightLayer";
@@ -544,6 +549,10 @@ function DesktopShell() {
       composerCompletionHidden.set(true);
       return;
     }
+    if (isSubagentDockOpen()) {
+      closeSubagentDock();
+      return;
+    }
     if (isBackgroundTasksOpen()) {
       closeBackgroundTasks();
       return;
@@ -681,6 +690,7 @@ function DesktopShell() {
               <Transcript />
               <View style={{ width: "100%", alignItems: "center", paddingHorizontal: LANE_MIN_INSET }}>
                 <View style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH }}>
+                  <SubagentDock />
                   <TodoPanel />
                   <QueuedRuns />
                   <Composer />

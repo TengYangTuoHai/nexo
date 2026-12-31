@@ -68,11 +68,14 @@ import { CompactionRowView } from "./transcriptCompaction";
 import { NoticeRowView } from "./transcriptNotice";
 import {
   clearTranscriptTimers,
+  expandedCalls,
+  expandedProcessGroups,
   expandedTurnFolds,
   expandedUserMessages,
   hoveredRow,
   copiedRow,
   toggleOpen,
+  transcriptJumpRequest,
 } from "./transcriptState";
 
 const USER_STACK_MAX_WIDTH = "82%";
@@ -497,6 +500,7 @@ export function Transcript(props: { compact?: boolean }) {
     if (next?.first !== current?.first || next?.last !== current?.last) visibleRows.set(next);
   };
   let lastFollowRequest = transcriptFollowRequest();
+  let lastJumpSeq = transcriptJumpRequest()?.seq ?? 0;
   const selectMinimapItem = (item: MinimapItem) => {
     list?.scrollToIndex({
       index: item.rowIndex,
@@ -504,6 +508,78 @@ export function Transcript(props: { compact?: boolean }) {
       animated: motionAllowed(),
     });
   };
+  const findCallPath = (calls: readonly import("./timeline").CallRow[], targetId: string): string[] | null => {
+    for (const call of calls) {
+      if (call.id === targetId) return [call.id];
+      if (call.subcalls !== undefined && call.subcalls.length > 0) {
+        const nested = findCallPath(call.subcalls, targetId);
+        if (nested !== null) return [call.id, ...nested];
+      }
+    }
+    return null;
+  };
+  effect(() => {
+    const request = transcriptJumpRequest();
+    if (request === null || request.seq === lastJumpSeq) return;
+    lastJumpSeq = request.seq;
+    const threadId = activeThreadId();
+    if (threadId === null || threadLoading()) return;
+    const shell = currentShell();
+    const allRows = transcriptRows(
+      projectedMessages(threadId),
+      liveRow(),
+      {
+        latestId: shell?.latestRunId ?? null,
+        inFlight: runInFlight(),
+        find: (id) => projectedRun(threadId, id),
+      },
+      pendingSteers(),
+      null,
+    );
+    let targetRowId: string | null = null;
+    let foldId: string | undefined;
+    let processGroupId: string | null = null;
+    let callIds: string[] = [request.callId];
+    for (const row of allRows) {
+      if (row.kind !== "process") continue;
+      for (const item of row.items) {
+        if (item.kind !== "call") continue;
+        const found = findCallPath([item], request.callId);
+        if (found !== null) {
+          targetRowId = row.id;
+          foldId = row.foldId;
+          if (row.items.length > 1) processGroupId = row.id;
+          callIds = found;
+          break;
+        }
+      }
+      if (targetRowId !== null) break;
+    }
+    if (targetRowId === null) return;
+    if (foldId !== undefined && !expandedTurnFolds().includes(foldId)) {
+      expandedTurnFolds.set([...expandedTurnFolds(), foldId]);
+    }
+    if (processGroupId !== null && !expandedProcessGroups().includes(processGroupId)) {
+      expandedProcessGroups.set([...expandedProcessGroups(), processGroupId]);
+    }
+    const openCalls = expandedCalls();
+    const missingCalls = callIds.filter((id) => !openCalls.includes(id));
+    if (missingCalls.length > 0) {
+      expandedCalls.set([...openCalls, ...missingCalls]);
+    }
+    const jumpRowId = targetRowId;
+    requestAnimationFrame(() => {
+      const index = rows().findIndex((row) => row.id === jumpRowId);
+      if (index >= 0) {
+        followingEnd = false;
+        list?.scrollToIndex({
+          index,
+          viewOffset: MINIMAP_TARGET_OFFSET,
+          animated: motionAllowed(),
+        });
+      }
+    });
+  });
   effect(() => {
     if (threadLoading()) list = null;
   });

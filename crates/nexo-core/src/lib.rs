@@ -64,6 +64,8 @@ pub(crate) mod host_pool;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod omp;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pi_subagents;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod records;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;

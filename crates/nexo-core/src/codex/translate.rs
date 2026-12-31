@@ -97,6 +97,11 @@ pub struct Session {
     blocks: Vec<StepBlock>,
     /// Output of the tools that are running, by item id, for the end record.
     tools: HashMap<String, ToolItem>,
+    /// Spawned Codex subagents tracked across collab tool calls and activity
+    /// notifications, keyed by the `spawn_agent` tool call id.
+    subagents: HashMap<String, CodexSubagent>,
+    /// Child Codex thread id -> `spawn_agent` tool call id.
+    subagent_by_thread: HashMap<String, String>,
     /// Decisions the server is waiting on, by the dialog id a client was shown.
     questions: HashMap<String, Question>,
     next_question: u64,
@@ -138,6 +143,54 @@ pub struct QueuedPrompt {
 #[derive(Debug)]
 struct ToolItem {
     output: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CodexSubagent {
+    thread_id: Option<String>,
+    role: String,
+    model: Option<String>,
+    effort: Option<String>,
+    prompt: Option<String>,
+    status: &'static str,
+    activity: Option<String>,
+    steps: Vec<Value>,
+}
+
+impl CodexSubagent {
+    fn details(&self) -> Value {
+        let mut info = serde_json::Map::new();
+        if let Some(id) = &self.thread_id
+            && !id.is_empty()
+        {
+            info.insert("id".to_owned(), json!(id));
+        }
+        info.insert("role".to_owned(), json!(self.role));
+        info.insert("kind".to_owned(), json!("codex"));
+        if let Some(model) = &self.model {
+            info.insert("model".to_owned(), json!(model));
+        }
+        if let Some(effort) = &self.effort {
+            info.insert("effort".to_owned(), json!(effort));
+        }
+        if let Some(prompt) = &self.prompt {
+            info.insert("prompt".to_owned(), json!(prompt));
+        }
+        info.insert(
+            "status".to_owned(),
+            json!(if self.status.is_empty() { "running" } else { self.status }),
+        );
+        info.insert("background".to_owned(), json!(true));
+        if let Some(activity) = &self.activity
+            && !activity.is_empty()
+        {
+            info.insert("activity".to_owned(), json!(activity));
+        }
+        if !self.steps.is_empty() {
+            info.insert("steps".to_owned(), Value::Array(self.steps.clone()));
+        }
+        json!({ "subagent": Value::Object(info) })
+    }
 }
 
 /// What one notification produced.
@@ -514,6 +567,7 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
             match params["turn"]["status"].as_str().unwrap_or("completed") {
                 "completed" => out.records.push(json!({ "type": "agent_settled" })),
                 "interrupted" => {
+                    settle_open_subagents(state, "cancelled", &mut out.records);
                     // The abort answer already closed the run as cancelled; a
                     // settle here would overwrite that with completed.
                     if !state.aborted {
@@ -524,6 +578,7 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
                     }
                 }
                 _ => {
+                    settle_open_subagents(state, "failed", &mut out.records);
                     let message = params["turn"]["error"]["message"]
                         .as_str()
                         .filter(|message| !message.is_empty())
@@ -817,6 +872,7 @@ pub fn closed(state: &mut Session, reason: &str) -> Translated {
     state.closed = true;
     let mut out = Translated::default();
     flush_blocks(state, &mut out.records);
+    settle_open_subagents(state, "cancelled", &mut out.records);
     state.turn = None;
     state.starting_turn = false;
     state.queue.clear();
@@ -926,6 +982,9 @@ fn item_started(state: &mut Session, params: &Value, records: &mut Vec<Value>) {
             if text.trim().is_empty() {
                 return;
             }
+            if handle_subagent_notifications(state, &text, records) {
+                return;
+            }
             records.push(json!({
                 "type": "message_end",
                 "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
@@ -992,6 +1051,12 @@ fn item_started(state: &mut Session, params: &Value, records: &mut Vec<Value>) {
                     output: String::new(),
                 },
             );
+        }
+        "collabAgentToolCall" => {
+            collab_tool_started(state, id, item, records);
+        }
+        "subAgentActivity" => {
+            subagent_activity_event(state, item, records);
         }
         _ => {}
     }
@@ -1115,7 +1180,461 @@ fn item_completed(state: &mut Session, params: &Value, records: &mut Vec<Value>)
                 },
             }));
         }
+        "collabAgentToolCall" => {
+            collab_tool_completed(state, id, item, records);
+        }
+        "subAgentActivity" => {
+            subagent_activity_event(state, item, records);
+        }
         _ => {}
+    }
+}
+
+fn collab_tool_name(tool: &str) -> &'static str {
+    match tool {
+        "spawnAgent" => "spawn_agent",
+        "sendInput" => "send_input",
+        "resumeAgent" => "resume_agent",
+        "wait" => "wait_agent",
+        "closeAgent" => "close_agent",
+        "sendMessage" => "send_message",
+        "followupTask" => "followup_task",
+        "interruptAgent" => "interrupt_agent",
+        "listAgents" => "list_agents",
+        _ => "collab_agent",
+    }
+}
+
+fn collab_status_word(status: &str) -> &'static str {
+    match status {
+        "pendingInit" | "running" => "running",
+        "completed" => "completed",
+        "errored" => "failed",
+        "interrupted" | "shutdown" | "notFound" => "cancelled",
+        _ => "running",
+    }
+}
+
+fn collab_first_line(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or("").trim();
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() > 80 {
+        let mut s: String = chars[..79].iter().collect();
+        s.push('…');
+        s
+    } else {
+        line.to_owned()
+    }
+}
+
+fn collab_args(item: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    if let Some(prompt) = item.get("prompt").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        map.insert("prompt".to_owned(), json!(prompt));
+        map.insert("description".to_owned(), json!(collab_first_line(prompt)));
+    }
+    if let Some(model) = item.get("model").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        map.insert("model".to_owned(), json!(model));
+    }
+    if let Some(effort) = item
+        .get("reasoningEffort")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        map.insert("reasoningEffort".to_owned(), json!(effort));
+    }
+    if let Some(receivers) = item.get("receiverThreadIds").and_then(Value::as_array)
+        && !receivers.is_empty()
+    {
+        map.insert("receiverThreadIds".to_owned(), Value::Array(receivers.clone()));
+    }
+    Value::Object(map)
+}
+
+fn collab_tool_started(state: &mut Session, id: &str, item: &Value, records: &mut Vec<Value>) {
+    let raw_tool = item.get("tool").and_then(Value::as_str).unwrap_or("");
+    let name = collab_tool_name(raw_tool);
+    let args = collab_args(item);
+    let mut start = json!({
+        "type": "tool_execution_start",
+        "toolCallId": id,
+        "toolName": name,
+        "args": args,
+    });
+    if raw_tool == "spawnAgent" {
+        let prompt = item
+            .get("prompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let role = prompt
+            .as_deref()
+            .map(collab_first_line)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Codex subagent".to_owned());
+        let sub = CodexSubagent {
+            thread_id: item
+                .get("receiverThreadIds")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            role,
+            model: item
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            effort: item
+                .get("reasoningEffort")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            prompt,
+            status: "running",
+            activity: None,
+            steps: Vec::new(),
+        };
+        if let Some(tid) = &sub.thread_id {
+            state.subagent_by_thread.insert(tid.clone(), id.to_owned());
+        }
+        start["details"] = sub.details();
+        state.subagents.insert(id.to_owned(), sub);
+    }
+    records.push(start);
+    state.blocks.push(StepBlock::ToolCall(json!({
+        "type": "toolCall",
+        "id": id,
+        "name": name,
+        "arguments": args,
+    })));
+    state.tools.insert(
+        id.to_owned(),
+        ToolItem {
+            output: String::new(),
+        },
+    );
+}
+
+fn collab_tool_completed(state: &mut Session, id: &str, item: &Value, records: &mut Vec<Value>) {
+    let raw_tool = item.get("tool").and_then(Value::as_str).unwrap_or("");
+    let name = collab_tool_name(raw_tool);
+    if !state.tools.contains_key(id) {
+        collab_tool_started(state, id, item, records);
+    }
+    let _ = state.tools.remove(id);
+    let status = item.get("status").and_then(Value::as_str).unwrap_or("completed");
+    let failed = matches!(status, "failed" | "interrupted");
+    let receivers: Vec<String> = item
+        .get("receiverThreadIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let states_map = item.get("agentsStates").and_then(Value::as_object);
+
+    if raw_tool == "spawnAgent" {
+        for tid in &receivers {
+            state.subagent_by_thread.insert(tid.clone(), id.to_owned());
+        }
+        let mut details = Value::Null;
+        let mut output_lines = Vec::new();
+        if let Some(sub) = state.subagents.get_mut(id) {
+            if sub.thread_id.is_none()
+                && let Some(first) = receivers.first()
+            {
+                sub.thread_id = Some(first.clone());
+            }
+            if failed {
+                sub.status = if status == "interrupted" { "cancelled" } else { "failed" };
+            } else if let Some(map) = states_map {
+                let mut any_running = false;
+                let mut resolved_status = "running";
+                for (tid, st) in map {
+                    let s = st.get("status").and_then(Value::as_str).unwrap_or("running");
+                    let mapped = collab_status_word(s);
+                    if mapped == "running" {
+                        any_running = true;
+                    } else {
+                        resolved_status = mapped;
+                    }
+                    if let Some(msg) = st.get("message").and_then(Value::as_str).filter(|m| !m.trim().is_empty()) {
+                        output_lines.push(msg.trim().to_owned());
+                        sub.steps.push(json!({ "kind": "text", "text": msg.trim() }));
+                    } else {
+                        output_lines.push(format!("{tid}: {s}"));
+                    }
+                }
+                sub.status = if any_running || map.is_empty() {
+                    "running"
+                } else {
+                    resolved_status
+                };
+            } else {
+                sub.status = "running";
+            }
+            details = sub.details();
+        }
+        if output_lines.is_empty() && !receivers.is_empty() {
+            output_lines.push(format!("Agent {}", receivers.join(", ")));
+        }
+        records.push(json!({
+            "type": "tool_execution_end",
+            "toolCallId": id,
+            "isError": failed,
+            "result": {
+                "content": [{ "type": "text", "text": output_lines.join("\n") }],
+                "details": details,
+            },
+        }));
+        return;
+    }
+
+    // Non-spawn collab tool (`wait`, `closeAgent`, `sendInput`, `resumeAgent`, …):
+    // propagate updated agent states back onto the originating `spawn_agent` call.
+    let mut summary_lines = Vec::new();
+    let mut affected_calls: Vec<String> = Vec::new();
+    if let Some(map) = states_map {
+        for (tid, st) in map {
+            let raw_st = st.get("status").and_then(Value::as_str).unwrap_or("running");
+            let mapped = collab_status_word(raw_st);
+            let msg = st
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty());
+            match msg {
+                Some(m) => summary_lines.push(format!("{raw_st}: {m}")),
+                None => summary_lines.push(format!("{tid}: {raw_st}")),
+            }
+            if let Some(spawn_id) = state.subagent_by_thread.get(tid).cloned()
+                && let Some(sub) = state.subagents.get_mut(&spawn_id)
+            {
+                sub.status = mapped;
+                if let Some(m) = msg {
+                    sub.steps.push(json!({ "kind": "text", "text": m }));
+                    if mapped == "running" {
+                        sub.activity = Some(collab_first_line(m));
+                    } else {
+                        sub.activity = None;
+                    }
+                } else if mapped != "running" {
+                    sub.activity = None;
+                }
+                if !affected_calls.contains(&spawn_id) {
+                    affected_calls.push(spawn_id);
+                }
+            }
+        }
+    } else if matches!(raw_tool, "closeAgent" | "interruptAgent") {
+        for tid in &receivers {
+            if let Some(spawn_id) = state.subagent_by_thread.get(tid).cloned()
+                && let Some(sub) = state.subagents.get_mut(&spawn_id)
+            {
+                sub.status = "cancelled";
+                sub.activity = None;
+                if !affected_calls.contains(&spawn_id) {
+                    affected_calls.push(spawn_id);
+                }
+            }
+        }
+    } else if matches!(raw_tool, "sendInput" | "resumeAgent" | "followupTask") && !failed {
+        for tid in &receivers {
+            if let Some(spawn_id) = state.subagent_by_thread.get(tid).cloned()
+                && let Some(sub) = state.subagents.get_mut(&spawn_id)
+            {
+                sub.status = "running";
+                if !affected_calls.contains(&spawn_id) {
+                    affected_calls.push(spawn_id);
+                }
+            }
+        }
+    }
+
+    for spawn_id in affected_calls {
+        if let Some(sub) = state.subagents.get(&spawn_id) {
+            records.push(json!({
+                "type": "tool_execution_update",
+                "toolCallId": spawn_id,
+                "details": sub.details(),
+            }));
+        }
+    }
+
+    let output = if summary_lines.is_empty() {
+        format!("{name}: {status}")
+    } else {
+        summary_lines.join("\n")
+    };
+    records.push(json!({
+        "type": "tool_execution_end",
+        "toolCallId": id,
+        "isError": failed,
+        "result": {
+            "content": [{ "type": "text", "text": output }],
+        },
+    }));
+}
+
+fn subagent_activity_event(state: &mut Session, item: &Value, records: &mut Vec<Value>) {
+    let Some(agent_thread) = item
+        .get("agentThreadId")
+        .or_else(|| item.get("threadId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let kind = item
+        .get("kind")
+        .or_else(|| item.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let next_status = match kind {
+        "started" | "interacted" => "running",
+        "completed" => "completed",
+        "interrupted" => "cancelled",
+        _ => return,
+    };
+    let Some(spawn_id) = state.subagent_by_thread.get(agent_thread).cloned() else {
+        return;
+    };
+    if let Some(sub) = state.subagents.get_mut(&spawn_id) {
+        if let Some(path) = item
+            .get("agentPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && (sub.role.is_empty() || sub.role == "Codex subagent")
+        {
+            sub.role = path.to_owned();
+        }
+        if let Some(model) = item
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            sub.model = Some(model.to_owned());
+        }
+        if let Some(effort) = item
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            sub.effort = Some(effort.to_owned());
+        }
+        sub.status = next_status;
+        if next_status == "running" {
+            if let Some(message) = item
+                .get("message")
+                .or_else(|| item.get("summary"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                sub.activity = Some(collab_first_line(message));
+            }
+        } else {
+            sub.activity = None;
+        }
+        records.push(json!({
+            "type": "tool_execution_update",
+            "toolCallId": spawn_id,
+            "details": sub.details(),
+        }));
+    }
+}
+
+/// Parses `<subagent_notification>{...}</subagent_notification>` envelopes Codex
+/// injects as synthetic user messages, updating the originating subagent call
+/// instead of showing raw XML as a user prompt.
+fn handle_subagent_notifications(state: &mut Session, text: &str, records: &mut Vec<Value>) -> bool {
+    let trimmed = text.trim();
+    if !trimmed.starts_with("<subagent_notification>") || !trimmed.ends_with("</subagent_notification>") {
+        return false;
+    }
+    let mut rest = trimmed;
+    let mut matched = false;
+    while let Some(start) = rest.find("<subagent_notification>") {
+        let after = &rest[start + "<subagent_notification>".len()..];
+        let Some(end) = after.find("</subagent_notification>") else {
+            break;
+        };
+        let body = after[..end].trim();
+        rest = &after[end + "</subagent_notification>".len()..];
+        matched = true;
+        let Ok(payload) = serde_json::from_str::<Value>(body) else {
+            continue;
+        };
+        let Some(agent_id) = payload
+            .get("agent_id")
+            .or_else(|| payload.get("agentId"))
+            .or_else(|| payload.get("thread_id"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(spawn_id) = state.subagent_by_thread.get(agent_id).cloned() else {
+            continue;
+        };
+        let status_val = payload.get("status").unwrap_or(&Value::Null);
+        let (next_status, msg) = match status_val {
+            Value::String(s) => (collab_status_word(s), None),
+            Value::Object(map) => {
+                if let Some((k, v)) = map.iter().next() {
+                    let text = v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+                    (collab_status_word(k), text)
+                } else {
+                    ("completed", None)
+                }
+            }
+            _ => ("completed", None),
+        };
+        if let Some(sub) = state.subagents.get_mut(&spawn_id) {
+            sub.status = next_status;
+            if let Some(m) = &msg {
+                sub.steps.push(json!({ "kind": "text", "text": m }));
+            }
+            if next_status != "running" {
+                sub.activity = None;
+            }
+            let mut update = json!({
+                "type": "tool_execution_update",
+                "toolCallId": spawn_id,
+                "details": sub.details(),
+            });
+            if let Some(m) = msg {
+                update["output"] = json!(m);
+            }
+            records.push(update);
+        }
+    }
+    matched
+}
+
+fn settle_open_subagents(state: &mut Session, status: &'static str, records: &mut Vec<Value>) {
+    let open: Vec<String> = state
+        .subagents
+        .iter()
+        .filter(|(_, sub)| sub.status == "running")
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in open {
+        if let Some(sub) = state.subagents.get_mut(&id) {
+            sub.status = status;
+            sub.activity = None;
+            records.push(json!({
+                "type": "tool_execution_update",
+                "toolCallId": id,
+                "details": sub.details(),
+            }));
+        }
     }
 }
 
@@ -1915,5 +2434,130 @@ mod tests {
         push_bounded(&mut buf, "ab你好cd", 4); // index 6 is inside '好' -> ceil_char_boundary(6) = 8 -> "cd" (2 bytes)
         assert_eq!(buf, "cd");
         assert!(buf.len() <= 4);
+    }
+
+    #[test]
+    fn collab_spawn_activity_wait_and_notification_update_subagent_details() {
+        let mut state = session();
+        let started = notification(
+            &mut state,
+            "item/started",
+            &json!({
+                "item": {
+                    "type": "collabAgentToolCall",
+                    "id": "collab-1",
+                    "tool": "spawnAgent",
+                    "status": "inProgress",
+                    "senderThreadId": "t-1",
+                    "receiverThreadIds": ["child-t1"],
+                    "prompt": "Check parser edge cases",
+                    "model": "gpt-5.4",
+                    "reasoningEffort": "high",
+                    "agentsStates": {
+                        "child-t1": { "status": "running", "message": "Starting" }
+                    }
+                }
+            }),
+        );
+        assert_eq!(started.records[0]["type"], json!("tool_execution_start"));
+        assert_eq!(started.records[0]["toolName"], json!("spawn_agent"));
+        assert_eq!(
+            started.records[0]["details"]["subagent"]["role"],
+            json!("Check parser edge cases")
+        );
+        assert_eq!(
+            started.records[0]["details"]["subagent"]["model"],
+            json!("gpt-5.4")
+        );
+
+        let spawned = notification(
+            &mut state,
+            "item/completed",
+            &json!({
+                "item": {
+                    "type": "collabAgentToolCall",
+                    "id": "collab-1",
+                    "tool": "spawnAgent",
+                    "status": "completed",
+                    "senderThreadId": "t-1",
+                    "receiverThreadIds": ["child-t1"],
+                    "prompt": "Check parser edge cases",
+                    "agentsStates": {
+                        "child-t1": { "status": "running", "message": "Scanning files" }
+                    }
+                }
+            }),
+        );
+        let end = spawned
+            .records
+            .iter()
+            .find(|r| r["type"] == json!("tool_execution_end"))
+            .expect("tool_execution_end");
+        assert_eq!(
+            end["result"]["details"]["subagent"]["status"],
+            json!("running")
+        );
+        assert_eq!(
+            end["result"]["details"]["subagent"]["background"],
+            json!(true)
+        );
+
+        let activity = notification(
+            &mut state,
+            "item/started",
+            &json!({
+                "item": {
+                    "type": "subAgentActivity",
+                    "id": "act-1",
+                    "agentThreadId": "child-t1",
+                    "kind": "interacted",
+                    "model": "gpt-5.4-mini",
+                    "reasoningEffort": "medium",
+                    "message": "Inspecting translate.rs"
+                }
+            }),
+        );
+        assert_eq!(activity.records[0]["type"], json!("tool_execution_update"));
+        assert_eq!(activity.records[0]["toolCallId"], json!("collab-1"));
+        assert_eq!(
+            activity.records[0]["details"]["subagent"]["model"],
+            json!("gpt-5.4-mini")
+        );
+        assert_eq!(
+            activity.records[0]["details"]["subagent"]["effort"],
+            json!("medium")
+        );
+        assert_eq!(
+            activity.records[0]["details"]["subagent"]["activity"],
+            json!("Inspecting translate.rs")
+        );
+
+        // Synthetic <subagent_notification> userMessage settles the child instead
+        // of polluting the transcript with a fake user bubble.
+        let notif = notification(
+            &mut state,
+            "item/started",
+            &json!({
+                "item": {
+                    "type": "userMessage",
+                    "id": "u-notif-1",
+                    "content": [{
+                        "type": "text",
+                        "text": "<subagent_notification>{\"agent_id\":\"child-t1\",\"status\":{\"completed\":\"Found 2 edge cases.\"}}</subagent_notification>"
+                    }]
+                }
+            }),
+        );
+        assert!(
+            !notif.records.iter().any(|r| r["type"] == json!("message_end")),
+            "notification must not create a user message"
+        );
+        assert_eq!(notif.records[0]["type"], json!("tool_execution_update"));
+        assert_eq!(notif.records[0]["toolCallId"], json!("collab-1"));
+        assert_eq!(
+            notif.records[0]["details"]["subagent"]["status"],
+            json!("completed")
+        );
+        assert_eq!(notif.records[0]["output"], json!("Found 2 edge cases."));
     }
 }

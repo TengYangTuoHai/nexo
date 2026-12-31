@@ -6,8 +6,16 @@
  */
 
 import { computed, effect, signal } from "nsh";
-import { isThreadWorking, projectedShell, projectedThreadIds } from "../daemonProjection";
+import {
+  isThreadWorking,
+  projectedMessages,
+  projectedShell,
+  projectedStreaming,
+  projectedThreadIds,
+} from "../daemonProjection";
+import { activeThreadId } from "../threads";
 import type { ThreadShell } from "../threads";
+import { collectThreadSubagents, isSubagentRunning } from "../timeline";
 
 /** Ticks so the working-exit grace and the row timestamps stay current. */
 export const now = signal(Date.now());
@@ -22,10 +30,15 @@ export function allShells(): ThreadShell[] {
   return shells;
 }
 
-/** Whether any thread is actively working or still inside its working-exit grace. */
+/** Whether any thread is actively working, in its working-exit grace, or has a
+ * running background subagent in the active conversation. */
 export const hasLiveTiming = computed(() => {
   const at = now();
-  return allShells().some((shell) => isThreadWorking(shell, at));
+  if (allShells().some((shell) => isThreadWorking(shell, at))) return true;
+  const threadId = activeThreadId();
+  if (threadId === null) return false;
+  const subagents = collectThreadSubagents(projectedMessages(threadId), projectedStreaming(threadId));
+  return subagents.some(isSubagentRunning);
 });
 
 /** Ticks `now` every second while any thread is working or in exit grace, and

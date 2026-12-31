@@ -121,8 +121,10 @@ export type ToolCallRow = {
   id: string;
   name: string;
   args: Record<string, unknown> | null;
-  /** Unix ms of the message that asked for it. */
+  /** Unix ms of the message that asked for it, or when the call started. */
   at: number | null;
+  /** Unix ms when the call settled, when reported by the daemon. */
+  endedAtMs?: number | null;
   failed: boolean;
   running: boolean;
   /** What the tool printed, clipped to `OUTPUT_CHARS`. Kept in memory only: Pi

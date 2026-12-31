@@ -361,6 +361,95 @@ impl PendingQuestion {
     }
 }
 
+/// One delegated subagent call in a Harness session.
+#[derive(Debug, Clone)]
+struct DshSubagent {
+    id: Option<String>,
+    role: String,
+    kind: String,
+    model: Option<String>,
+    effort: Option<String>,
+    status: String,
+    prompt: Option<String>,
+    activity: Option<String>,
+    background: bool,
+    steps: Vec<Value>,
+}
+
+impl DshSubagent {
+    fn to_value(&self) -> Value {
+        let mut map = serde_json::Map::new();
+        if let Some(id) = &self.id
+            && !id.is_empty()
+        {
+            map.insert("id".to_owned(), json!(id));
+        }
+        map.insert("role".to_owned(), json!(self.role));
+        map.insert("kind".to_owned(), json!(self.kind));
+        if let Some(model) = &self.model
+            && !model.is_empty()
+        {
+            map.insert("model".to_owned(), json!(model));
+        }
+        if let Some(effort) = &self.effort
+            && !effort.is_empty()
+        {
+            map.insert("effort".to_owned(), json!(effort));
+        }
+        map.insert("status".to_owned(), json!(self.status));
+        if self.background {
+            map.insert("background".to_owned(), json!(true));
+        }
+        if let Some(prompt) = &self.prompt
+            && !prompt.is_empty()
+        {
+            map.insert("prompt".to_owned(), json!(prompt));
+        }
+        if let Some(activity) = &self.activity
+            && !activity.is_empty()
+        {
+            map.insert("activity".to_owned(), json!(activity));
+        }
+        if !self.steps.is_empty() {
+            map.insert("steps".to_owned(), Value::Array(self.steps.clone()));
+        }
+        Value::Object(map)
+    }
+}
+
+/// One active `tool-workflow/*` run attached to an in-flight tool call.
+#[derive(Debug, Clone)]
+struct DshWorkflow {
+    call_id: String,
+    synthetic: bool,
+    name: String,
+    status: String,
+    agents: Vec<PtcCall>,
+}
+
+impl DshWorkflow {
+    fn details_value(&self) -> Value {
+        let activity = self
+            .agents
+            .iter()
+            .rev()
+            .find(|agent| agent.state == "running")
+            .or_else(|| self.agents.last())
+            .map(|agent| agent.name.clone());
+        let mut subagent = serde_json::Map::new();
+        subagent.insert("role".to_owned(), json!(self.name));
+        subagent.insert("kind".to_owned(), json!("workflow"));
+        subagent.insert("status".to_owned(), json!(self.status));
+        if let Some(activity) = activity {
+            subagent.insert("activity".to_owned(), json!(activity));
+        }
+        json!({
+            "subagent": Value::Object(subagent),
+            "subCalls": self.agents.iter().map(PtcCall::record).collect::<Vec<_>>(),
+        })
+    }
+}
+
 /// What one session has learned about itself.
 #[derive(Debug, Default)]
 pub struct Session {
@@ -402,6 +491,16 @@ pub struct Session {
     /// The sub-calls each `run_code` program dispatched, by the program's own call
     /// id. A program drops its list when its result lands.
     subcalls: HashMap<String, Vec<PtcCall>>,
+    /// Open `tool/call` ids and names in start order, used to anchor `tool-workflow/*`.
+    open_calls: Vec<(String, String)>,
+    /// Delegated subagent calls by their `tool/call` id.
+    subagents: HashMap<String, DshSubagent>,
+    /// Maps a background job id to the `tool/call` id that launched it.
+    subagent_by_job: HashMap<String, String>,
+    /// Maps a continuable child session id to the `tool/call` id that launched it.
+    subagent_by_child: HashMap<String, String>,
+    /// Active `tool-workflow/*` runs keyed by `runId`.
+    workflows: HashMap<String, DshWorkflow>,
     /// The last plan-mode value a durable `plan/mode` event stated, so a repeated
     /// write does not add another notice to the transcript.
     plan_active: Option<bool>,
@@ -556,11 +655,55 @@ impl Session {
             });
         }
         let mut records: Vec<Value> = next.iter().map(JobRow::record).collect();
+        for row in &next {
+            if let Some(call_id) = self
+                .subagent_by_job
+                .get(&row.id)
+                .or_else(|| self.subagent_by_child.get(&row.id))
+                .cloned()
+                && let Some(subagent) = self.subagents.get_mut(&call_id)
+            {
+                let status = dsh_subagent_status_from_job(&row.status);
+                let changed = subagent.status != status
+                    || (row.detail.is_some() && subagent.activity != row.detail);
+                subagent.status = status.to_owned();
+                if let Some(detail) = &row.detail
+                    && !detail.trim().is_empty()
+                {
+                    subagent.activity = Some(detail.clone());
+                }
+                if changed {
+                    let mut update = json!({
+                        "type": "tool_execution_update",
+                        "toolCallId": call_id,
+                        "details": { "subagent": subagent.to_value() },
+                    });
+                    if status != "running"
+                        && let Some(detail) = &row.detail
+                        && !detail.trim().is_empty()
+                    {
+                        update["output"] = json!(detail);
+                    }
+                    records.push(update);
+                }
+            }
+        }
         for gone in previous {
             if !next.iter().any(|row| row.id == gone.id) {
                 // A job the host forgot takes its retained output with it.
                 self.job_logs.remove(&gone.id);
                 records.push(json!({ "type": "job_remove", "id": gone.id }));
+                if let Some(call_id) = self.subagent_by_job.remove(&gone.id)
+                    && let Some(subagent) = self.subagents.get_mut(&call_id)
+                    && subagent.status == "running"
+                {
+                    subagent.status = "completed".to_owned();
+                    records.push(json!({
+                        "type": "tool_execution_update",
+                        "toolCallId": call_id,
+                        "details": { "subagent": subagent.to_value() },
+                    }));
+                }
             }
         }
         self.jobs = next;
@@ -1241,6 +1384,212 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text).trim()
 }
 
+fn dsh_subagent_status_from_job(status: &str) -> &'static str {
+    match status {
+        "running" | "stopping" => "running",
+        "completed" | "done" => "completed",
+        "failed" | "error" => "failed",
+        "killed" | "cancelled" | "aborted" => "cancelled",
+        _ => "running",
+    }
+}
+
+fn is_dsh_subagent_tool(name: &str, args: &Value) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "subagent" | "task" | "agent" | "spawn_agent" | "delegate_task"
+    ) || (field(args, "prompt").is_some() && args.get("run_in_background").is_some())
+}
+
+fn dsh_content_text(content: Option<&Value>) -> String {
+    let Some(blocks) = content.and_then(Value::as_array) else {
+        return String::new();
+    };
+    blocks
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn merge_subagent_into_details(details: Option<Value>, subagent: Value) -> Option<Value> {
+    match details {
+        Some(Value::Object(mut map)) => {
+            map.insert("subagent".to_owned(), subagent);
+            Some(Value::Object(map))
+        }
+        Some(other) => Some(json!({
+            "presentation": other,
+            "subagent": subagent,
+        })),
+        None => Some(json!({ "subagent": subagent })),
+    }
+}
+
+fn dsh_workflow_run_start(state: &mut Session, data: &Value) -> Vec<Value> {
+    let Some(run_id) = field(data, "runId") else {
+        return Vec::new();
+    };
+    let name = field(data, "name").unwrap_or("Workflow").to_owned();
+    let attached = state
+        .open_calls
+        .iter()
+        .rev()
+        .find(|(_, tool_name)| tool_name.eq_ignore_ascii_case(&name))
+        .or_else(|| state.open_calls.last())
+        .map(|(call_id, _)| call_id.clone());
+    let (call_id, synthetic) = match attached {
+        Some(call_id) => (call_id, false),
+        None => (format!("dsh-workflow:{run_id}"), true),
+    };
+    let workflow = DshWorkflow {
+        call_id: call_id.clone(),
+        synthetic,
+        name: name.clone(),
+        status: "running".to_owned(),
+        agents: Vec::new(),
+    };
+    let details = workflow.details_value();
+    state.workflows.insert(run_id.to_owned(), workflow);
+    if synthetic {
+        vec![json!({
+            "type": "tool_execution_start",
+            "toolCallId": call_id,
+            "toolName": "Task",
+            "args": { "description": name },
+            "details": details,
+        })]
+    } else {
+        vec![json!({
+            "type": "tool_execution_update",
+            "toolCallId": call_id,
+            "details": details,
+        })]
+    }
+}
+
+fn dsh_workflow_agent_start(state: &mut Session, event: &Value, data: &Value) -> Vec<Value> {
+    let Some(run_id) = field(data, "runId") else {
+        return Vec::new();
+    };
+    let Some(workflow) = state.workflows.get_mut(run_id) else {
+        return Vec::new();
+    };
+    let seq = data.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let child_id = field(data, "childId").unwrap_or("");
+    let label = field(data, "label").unwrap_or("Subagent");
+    let phase = field(data, "phase");
+    let id = if child_id.is_empty() {
+        format!("{}:{seq}", workflow.call_id)
+    } else {
+        child_id.to_owned()
+    };
+    let mut args = serde_json::Map::new();
+    args.insert("description".to_owned(), json!(label));
+    if let Some(phase) = phase {
+        args.insert("phase".to_owned(), json!(phase));
+    }
+    let call = PtcCall {
+        id: id.clone(),
+        parent: workflow.call_id.clone(),
+        name: label.to_owned(),
+        arguments: Value::Object(args),
+        state: "running",
+        output: None,
+        details: None,
+        started_at: event.get("time").and_then(Value::as_i64),
+        ended_at: None,
+    };
+    match workflow.agents.iter_mut().find(|existing| existing.id == id) {
+        Some(existing) => *existing = call,
+        None => workflow.agents.push(call),
+    }
+    vec![json!({
+        "type": "tool_execution_update",
+        "toolCallId": workflow.call_id,
+        "details": workflow.details_value(),
+    })]
+}
+
+fn dsh_workflow_agent_end(state: &mut Session, event: &Value, data: &Value) -> Vec<Value> {
+    let Some(run_id) = field(data, "runId") else {
+        return Vec::new();
+    };
+    let Some(workflow) = state.workflows.get_mut(run_id) else {
+        return Vec::new();
+    };
+    let seq = data.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let outcome = field(data, "outcome").unwrap_or("completed");
+    let state_word = match outcome {
+        "failed" | "cancelled" => "failed",
+        _ => "done",
+    };
+    let ended_at = event.get("time").and_then(Value::as_i64);
+    let seq_suffix = format!(":{seq}");
+    let index = workflow
+        .agents
+        .iter()
+        .position(|agent| agent.id.ends_with(&seq_suffix))
+        .or_else(|| {
+            workflow
+                .agents
+                .iter()
+                .rposition(|agent| agent.state == "running")
+        });
+    if let Some(index) = index {
+        let agent = &mut workflow.agents[index];
+        agent.state = state_word;
+        agent.ended_at = ended_at;
+    }
+    vec![json!({
+        "type": "tool_execution_update",
+        "toolCallId": workflow.call_id,
+        "details": workflow.details_value(),
+    })]
+}
+
+fn dsh_workflow_run_end(state: &mut Session, data: &Value) -> Vec<Value> {
+    let Some(run_id) = field(data, "runId") else {
+        return Vec::new();
+    };
+    let Some(mut workflow) = state.workflows.remove(run_id) else {
+        return Vec::new();
+    };
+    let stop_reason = field(data, "stopReason").unwrap_or("completed");
+    workflow.status = match stop_reason {
+        "error" => "failed".to_owned(),
+        "cancelled" => "cancelled".to_owned(),
+        _ => "completed".to_owned(),
+    };
+    for agent in &mut workflow.agents {
+        if agent.state == "running" {
+            agent.state = if stop_reason == "completed" {
+                "done"
+            } else {
+                "failed"
+            };
+        }
+    }
+    let details = workflow.details_value();
+    if workflow.synthetic {
+        vec![json!({
+            "type": "tool_execution_end",
+            "toolCallId": workflow.call_id,
+            "isError": stop_reason == "error",
+            "result": {
+                "content": [],
+                "details": details,
+            },
+        })]
+    } else {
+        vec![json!({
+            "type": "tool_execution_update",
+            "toolCallId": workflow.call_id,
+            "details": details,
+        })]
+    }
+}
+
 /* Every durable event type the installed Harness defines, including the ones
  * plugin packages merge into SessionEventMap. A new event from a host upgrade
  * is logged rather than silently dropped; adding it here makes the omission
@@ -1445,6 +1794,8 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
             // A program's sub-calls are only worth keeping while it runs; a turn
             // that ended without their result must not leave them to the next one.
             state.subcalls.clear();
+            state.open_calls.clear();
+            state.workflows.clear();
             let reason = data.get("reason").cloned().unwrap_or(Value::Null);
             let kind = reason.get("kind").and_then(Value::as_str).unwrap_or("completed");
             match kind {
@@ -1549,18 +1900,59 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
             let Some(id) = data.get("callId").and_then(Value::as_str) else {
                 return Vec::new();
             };
+            let tool_name = data
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("a tool");
             let arguments = data
                 .get("arguments")
                 .and_then(Value::as_str)
                 .and_then(|text| serde_json::from_str::<Value>(text).ok())
                 .filter(Value::is_object)
                 .unwrap_or(Value::Null);
-            vec![json!({
+            state.open_calls.push((id.to_owned(), tool_name.to_owned()));
+            let mut record = json!({
                 "type": "tool_execution_start",
                 "toolCallId": id,
-                "toolName": data.get("name").and_then(Value::as_str).unwrap_or("a tool"),
+                "toolName": tool_name,
                 "args": arguments,
-            })]
+            });
+            if is_dsh_subagent_tool(tool_name, &arguments) {
+                let prompt = field(&arguments, "prompt")
+                    .or_else(|| field(&arguments, "task"))
+                    .map(str::to_owned);
+                let role = field(&arguments, "description")
+                    .or(prompt.as_deref())
+                    .map(|text| clip_notice(first_line(text), 80))
+                    .unwrap_or_else(|| "Subagent".to_owned());
+                let model = match (field(&arguments, "provider"), field(&arguments, "model")) {
+                    (Some(provider), Some(model)) => Some(format!("{provider}/{model}")),
+                    (None, Some(model)) => Some(model.to_owned()),
+                    _ => None,
+                };
+                let effort = field(&arguments, "reasoning_effort")
+                    .or_else(|| field(&arguments, "effort"))
+                    .map(str::to_owned);
+                let background = arguments
+                    .get("run_in_background")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let subagent = DshSubagent {
+                    id: None,
+                    role,
+                    kind: tool_name.to_owned(),
+                    model,
+                    effort,
+                    status: "running".to_owned(),
+                    prompt,
+                    activity: None,
+                    background,
+                    steps: Vec::new(),
+                };
+                record["details"] = json!({ "subagent": subagent.to_value() });
+                state.subagents.insert(id.to_owned(), subagent);
+            }
+            vec![record]
         }
         "tool/result" => {
             let Some(id) = data.get("message")
@@ -1569,11 +1961,57 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
             else {
                 return Vec::new();
             };
+            state.open_calls.retain(|(open_id, _)| open_id != id);
             let failed = data["message"]["isError"].as_bool().unwrap_or(false);
-            let details = details_with_subcalls(
+            let mut details = details_with_subcalls(
                 data.get("meta").filter(|value| !value.is_null()),
                 state.subcalls.remove(id),
             );
+            if let Some(subagent) = state.subagents.get_mut(id) {
+                let text = dsh_content_text(data["message"].get("content"));
+                let trimmed = text.trim();
+                let meta = data.get("meta").unwrap_or(&Value::Null);
+                let meta_job = field(meta, "jobId");
+                let meta_child = field(meta, "subagentId").or_else(|| field(meta, "childId"));
+                let meta_kind = field(meta, "kind");
+                let parsed_job = meta_job.or_else(|| {
+                    trimmed
+                        .strip_prefix("started background subagent job ")
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .filter(|word| !word.is_empty())
+                });
+                let parsed_child = meta_child.or_else(|| {
+                    trimmed
+                        .strip_prefix("started subagent ")
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .filter(|word| !word.is_empty())
+                });
+                let launched_async = !failed
+                    && (matches!(meta_kind, Some("background" | "continuable"))
+                        || parsed_job.is_some()
+                        || parsed_child.is_some());
+                if launched_async {
+                    subagent.background = true;
+                    subagent.status = "running".to_owned();
+                    if let Some(job_id) = parsed_job {
+                        subagent.id = Some(job_id.to_owned());
+                        state.subagent_by_job.insert(job_id.to_owned(), id.to_owned());
+                    }
+                    if let Some(child_id) = parsed_child {
+                        subagent.id = Some(child_id.to_owned());
+                        state
+                            .subagent_by_child
+                            .insert(child_id.to_owned(), id.to_owned());
+                    }
+                } else {
+                    subagent.status = if failed {
+                        "failed".to_owned()
+                    } else {
+                        "completed".to_owned()
+                    };
+                }
+                details = merge_subagent_into_details(details, subagent.to_value());
+            }
             let result = json!({
                 "content": data["message"]["content"].clone(),
                 "details": details,
@@ -1585,6 +2023,10 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
                 "result": result,
             })]
         }
+        "tool-workflow/run-start" => dsh_workflow_run_start(state, &data),
+        "tool-workflow/agent-start" => dsh_workflow_agent_start(state, event, &data),
+        "tool-workflow/agent-end" => dsh_workflow_agent_end(state, event, &data),
+        "tool-workflow/run-end" => dsh_workflow_run_end(state, &data),
         // A program's sub-call is a call of its own while the program runs, but it
         // never enters the assistant message: Harness logs it here instead. Both
         // halves publish the program's whole list, so the row is one value rather
@@ -1596,7 +2038,7 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
         // transcript shows, and the intent it was sent with comes from the daemon's
         // own expectation of it.
         "user/message" => {
-            let is_prompt = data["source"]["kind"].as_str() == Some("user");
+            let source_kind = data["source"]["kind"].as_str();
             let text = data["content"]
                 .as_array()
                 .map(|blocks| {
@@ -1607,7 +2049,51 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
                         .join("")
                 })
                 .unwrap_or_default();
-            if !is_prompt || text.trim().is_empty() {
+            if matches!(source_kind, Some("subagent-settled" | "subagent-report"))
+                && let Some(sender) = data["source"]["senderSessionId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                && let Some(call_id) = state.subagent_by_child.get(sender).cloned()
+                && let Some(subagent) = state.subagents.get_mut(&call_id)
+            {
+                let summary = data["source"]["summary"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty());
+                let lower = summary.unwrap_or(text.as_str()).to_ascii_lowercase();
+                subagent.status = if lower.contains("failed") || lower.contains("error") {
+                    "failed".to_owned()
+                } else if lower.contains("cancel") || lower.contains("abort") {
+                    "cancelled".to_owned()
+                } else {
+                    "completed".to_owned()
+                };
+                let report = if !text.trim().is_empty() {
+                    text.trim()
+                } else {
+                    summary.unwrap_or_default()
+                };
+                if !report.is_empty() {
+                    subagent.activity = Some(clip_notice(first_line(report), 120));
+                    let step = json!({
+                        "kind": "text",
+                        "text": clip_notice(report, 1_000),
+                    });
+                    if subagent.steps.last() != Some(&step) {
+                        subagent.steps.push(step);
+                    }
+                }
+                let mut update = json!({
+                    "type": "tool_execution_update",
+                    "toolCallId": call_id,
+                    "details": { "subagent": subagent.to_value() },
+                });
+                if !report.is_empty() {
+                    update["output"] = json!(report);
+                }
+                return vec![update];
+            }
+            if source_kind != Some("user") || text.trim().is_empty() {
                 return Vec::new();
             }
             vec![json!({
@@ -3247,5 +3733,125 @@ mod tests {
             }),
         );
         assert_eq!(cleared[0]["text"], json!("Goal cleared"));
+    }
+
+    #[test]
+    fn background_subagent_syncs_with_jobs_and_continuable_settlement() {
+        let mut state = session();
+        let started = event(
+            &mut state,
+            &json!({
+                "type": "tool/call",
+                "data": {
+                    "callId": "sub-1",
+                    "name": "subagent",
+                    "arguments": "{\"description\":\"Scan repo\",\"prompt\":\"Find callers\",\"provider\":\"deepseek\",\"model\":\"deepseek-r1\",\"reasoning_effort\":\"high\",\"run_in_background\":true}",
+                },
+            }),
+        );
+        assert_eq!(started[0]["details"]["subagent"]["role"], json!("Scan repo"));
+        assert_eq!(
+            started[0]["details"]["subagent"]["model"],
+            json!("deepseek/deepseek-r1")
+        );
+        assert_eq!(started[0]["details"]["subagent"]["effort"], json!("high"));
+        assert_eq!(started[0]["details"]["subagent"]["background"], json!(true));
+
+        let launched = event(
+            &mut state,
+            &json!({
+                "type": "tool/result",
+                "data": {
+                    "message": {
+                        "toolCallId": "sub-1",
+                        "isError": false,
+                        "content": [{ "type": "text", "text": "started subagent child-42" }],
+                    },
+                },
+            }),
+        );
+        assert_eq!(
+            launched[0]["result"]["details"]["subagent"]["id"],
+            json!("child-42")
+        );
+        assert_eq!(
+            launched[0]["result"]["details"]["subagent"]["status"],
+            json!("running")
+        );
+
+        let settled = event(
+            &mut state,
+            &json!({
+                "type": "user/message",
+                "data": {
+                    "source": {
+                        "kind": "subagent-settled",
+                        "form": "notice",
+                        "summary": "completed",
+                        "senderSessionId": "child-42",
+                    },
+                    "content": [{ "type": "text", "text": "Found 5 callers." }],
+                },
+            }),
+        );
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0]["type"], json!("tool_execution_update"));
+        assert_eq!(settled[0]["toolCallId"], json!("sub-1"));
+        assert_eq!(settled[0]["output"], json!("Found 5 callers."));
+        assert_eq!(
+            settled[0]["details"]["subagent"]["status"],
+            json!("completed")
+        );
+    }
+
+    #[test]
+    fn workflow_events_attach_live_subcalls_to_the_open_call() {
+        let mut state = session();
+        event(
+            &mut state,
+            &json!({
+                "type": "tool/call",
+                "data": { "callId": "wf-call", "name": "review_workflow", "arguments": "{}" },
+            }),
+        );
+        let run_start = event(
+            &mut state,
+            &json!({
+                "type": "tool-workflow/run-start",
+                "data": { "runId": "r-1", "name": "review_workflow" },
+            }),
+        );
+        assert_eq!(run_start[0]["toolCallId"], json!("wf-call"));
+        assert_eq!(run_start[0]["details"]["subagent"]["kind"], json!("workflow"));
+
+        let agent_start = event(
+            &mut state,
+            &json!({
+                "type": "tool-workflow/agent-start",
+                "time": 100,
+                "data": { "runId": "r-1", "seq": 1, "label": "Security audit", "phase": "audit", "childId": "c-1" },
+            }),
+        );
+        assert_eq!(agent_start[0]["details"]["subCalls"][0]["name"], json!("Security audit"));
+        assert_eq!(agent_start[0]["details"]["subCalls"][0]["state"], json!("running"));
+
+        let agent_end = event(
+            &mut state,
+            &json!({
+                "type": "tool-workflow/agent-end",
+                "time": 250,
+                "data": { "runId": "r-1", "seq": 1, "outcome": "completed" },
+            }),
+        );
+        assert_eq!(agent_end[0]["details"]["subCalls"][0]["state"], json!("done"));
+
+        let run_end = event(
+            &mut state,
+            &json!({
+                "type": "tool-workflow/run-end",
+                "data": { "runId": "r-1", "stopReason": "completed" },
+            }),
+        );
+        assert_eq!(run_end[0]["details"]["subagent"]["status"], json!("completed"));
     }
 }

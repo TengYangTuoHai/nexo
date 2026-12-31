@@ -359,6 +359,26 @@
       "pending": "Pending"
     }
   },
+  "subagent": {
+    "title": "Subagents",
+    "working": {
+      "one": "%{count} subagent working",
+      "many": "%{count} subagents working"
+    },
+    "prompt": "Prompt",
+    "background": "Background",
+    "showInChat": "Show in conversation",
+    "toolCalls": {
+      "one": "%{count} tool call",
+      "many": "%{count} tool calls"
+    },
+    "status": {
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    }
+  },
   "transcript": {
     "loading": "Loading conversation…",
     "copyMessage": "Copy message",
@@ -437,6 +457,7 @@
       "edit": "Editing files",
       "commands": "Running commands",
       "code": "Running code",
+      "subagent": "Running subagent",
       "tools": "Calling tools"
     },
     "tool": {
@@ -446,6 +467,7 @@
       "write": "Write",
       "edit": "Edit",
       "code": "Code",
+      "subagent": "Subagent",
       "others": "Tool call"
     },
     "run": {
@@ -768,6 +790,7 @@
     "edit": "Edited files",
     "commands": "Ran commands",
     "code": "Ran programs",
+    "subagent": "Ran subagents",
     "tools": "Called tools",
     "thoughts": "Thoughts ×%{count}",
     "counts": {
@@ -794,6 +817,10 @@
       "code": {
         "one": "Ran %{count} program",
         "many": "Ran %{count} programs"
+      },
+      "subagent": {
+        "one": "Ran %{count} subagent",
+        "many": "Ran %{count} subagents"
       },
       "tools": {
         "one": "Used %{count} tool",

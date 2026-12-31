@@ -76,9 +76,17 @@ export type AssistantActionsRow = {
 
 /** What kind of row a tool call makes — DeepSeek Harness's `ToolRowVariant`,
  * narrowed to the tools the agents here expose. */
-export type ToolVariant = "read" | "search" | "bash" | "write" | "edit" | "code" | "others";
+export type ToolVariant = "read" | "search" | "bash" | "write" | "edit" | "code" | "subagent" | "others";
 
-export function toolVariant(name: string): ToolVariant {
+export function toolVariant(
+  name: string,
+  args?: Record<string, unknown> | null,
+  details?: Record<string, unknown> | null,
+): ToolVariant {
+  const subagent = details?.subagent;
+  if (subagent !== null && typeof subagent === "object" && !Array.isArray(subagent)) {
+    return "subagent";
+  }
   switch (name.toLowerCase()) {
     case "read":
     case "read_file":
@@ -118,18 +126,35 @@ export function toolVariant(name: string): ToolVariant {
     case "run_code":
     case "cua_run_code":
       return "code";
+    case "task":
+    case "agent":
+    case "invoke_subagent":
+    case "subagent":
+    case "spawn_agent":
+    case "spawnagent":
+    case "delegate_task":
+      return "subagent";
     case "webfetch":
     case "web_fetch":
     case "read_url_content":
       return "read";
     default:
+      if (
+        args !== null
+        && args !== undefined
+        && typeof args.subagent_type === "string"
+        && args.subagent_type.trim() !== ""
+        && typeof args.prompt === "string"
+      ) {
+        return "subagent";
+      }
       return "others";
   }
 }
 
 /** What a step-process group counts a call as — DeepSeek Harness's
  * `ProcessActivity`, narrowed to the tools this app classifies. */
-export type ProcessActivity = "read" | "search" | "write" | "edit" | "commands" | "code" | "tools";
+export type ProcessActivity = "read" | "search" | "write" | "edit" | "commands" | "code" | "subagent" | "tools";
 
 function activityOf(variant: ToolVariant): ProcessActivity {
   switch (variant) {
@@ -145,10 +170,28 @@ function activityOf(variant: ToolVariant): ProcessActivity {
       return "commands";
     case "code":
       return "code";
+    case "subagent":
+      return "subagent";
     default:
       return "tools";
   }
 }
+
+/** Unified lifecycle state of a subagent across all supported agents. */
+export type SubagentStatus = "running" | "completed" | "failed" | "cancelled";
+
+/** Normalized subagent metadata attached to a delegated tool call. */
+export type SubagentMeta = {
+  id?: string;
+  role: string;
+  kind?: string;
+  model?: string;
+  effort?: string;
+  status: SubagentStatus;
+  prompt?: string;
+  activity?: string;
+  background?: boolean;
+};
 
 /** One line of a diff card, as DeepSeek Harness's `DiffBlock` draws it. */
 export type DiffLine = { kind: "add" | "remove" | "context" | "gap"; text: string };
@@ -208,6 +251,12 @@ export type CallRow = {
   images?: readonly ToolImage[];
   /** The steps a subagent took while its parent call ran. */
   subagent?: readonly SubagentStep[];
+  /** Normalized metadata when this call launched a subagent. */
+  subagentMeta?: SubagentMeta;
+  /** Unix ms when this call started, when known. */
+  startedAtMs?: number | null;
+  /** Unix ms when this call finished, when known. */
+  endedAtMs?: number | null;
   /** The program a `run_code` call ran, in its own source rather than as the
    * arguments JSON that carries it. */
   code?: string;
@@ -358,8 +407,18 @@ function arg(args: Record<string, unknown> | null, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function callLabel(name: string, variant: ToolVariant, args: Record<string, unknown> | null,
-  command: string, path: string, pattern: string): string {
+function callLabel(
+  name: string,
+  variant: ToolVariant,
+  args: Record<string, unknown> | null,
+  command: string,
+  path: string,
+  pattern: string,
+  subagentMeta?: SubagentMeta,
+): string {
+  if (variant === "subagent") {
+    return subagentMeta?.role && subagentMeta.role !== "" ? firstLine(subagentMeta.role) : name;
+  }
   if (variant === "code") {
     /* A program's own description is the line a reader needs; the source itself
        belongs in the card, not in the collapsed row. */
@@ -501,8 +560,146 @@ function formatToolBody(args: Record<string, unknown> | null): string {
   }
 }
 
-type CallSource = Pick<ToolCallRow, "id" | "name" | "args" | "failed" | "running" | "output" | "details">;
+type CallSource = Pick<ToolCallRow, "id" | "name" | "args" | "failed" | "running" | "output" | "details"> & {
+  at?: number | null;
+  endedAtMs?: number | null;
+};
 const renderedCalls = new WeakMap<CallSource, CallRow>();
+
+function strField(obj: Record<string, unknown> | null | undefined, key: string): string | undefined {
+  const value = obj?.[key];
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+function normalizeSubagentStatus(raw: unknown, running: boolean, failed: boolean): SubagentStatus {
+  if (typeof raw === "string") {
+    switch (raw.toLowerCase()) {
+      case "running":
+      case "pending":
+      case "cancelling":
+      case "in_progress":
+      case "queued":
+      case "background":
+      case "async_launched":
+      case "started":
+        return "running";
+      case "completed":
+      case "done":
+      case "success":
+        return "completed";
+      case "failed":
+      case "error":
+      case "errored":
+        return "failed";
+      case "cancelled":
+      case "canceled":
+      case "aborted":
+      case "interrupted":
+      case "killed":
+      case "stopped":
+      case "shutdown":
+        return "cancelled";
+    }
+  }
+  if (running) return "running";
+  return failed ? "failed" : "completed";
+}
+
+function subagentMetaOf(call: CallSource, variant: ToolVariant): SubagentMeta | undefined {
+  if (variant !== "subagent") return undefined;
+  const details = call.details;
+  const rawSub = details?.subagent;
+  const sub = rawSub !== null && typeof rawSub === "object" && !Array.isArray(rawSub)
+    ? rawSub as Record<string, unknown>
+    : null;
+  const args = call.args;
+  const prompt = strField(sub, "prompt")
+    ?? strField(args, "prompt")
+    ?? strField(args, "Prompt")
+    ?? strField(args, "task");
+  const role = strField(sub, "role")
+    ?? strField(sub, "title")
+    ?? strField(args, "description")
+    ?? strField(args, "Role")
+    ?? strField(args, "role")
+    ?? strField(args, "name")
+    ?? strField(args, "title")
+    ?? (prompt !== undefined ? firstLine(prompt) : undefined)
+    ?? call.name;
+  const id = strField(sub, "id") ?? strField(details, "agentId") ?? strField(details, "id");
+  const kind = strField(sub, "kind")
+    ?? strField(args, "subagent_type")
+    ?? strField(args, "TypeName")
+    ?? strField(args, "agent")
+    ?? strField(args, "type");
+  const model = strField(sub, "model") ?? strField(args, "model") ?? strField(args, "Model");
+  const effort = strField(sub, "effort")
+    ?? strField(args, "reasoning_effort")
+    ?? strField(args, "reasoningEffort")
+    ?? strField(args, "effort");
+  const activity = strField(sub, "activity");
+  const background = sub?.background === true
+    || args?.run_in_background === true
+    || strField(details, "status") === "background";
+  const status = normalizeSubagentStatus(sub?.status, call.running, call.failed);
+  return {
+    ...(id === undefined ? {} : { id }),
+    role,
+    ...(kind === undefined ? {} : { kind }),
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+    status,
+    ...(prompt === undefined ? {} : { prompt }),
+    ...(activity === undefined ? {} : { activity }),
+    ...(background ? { background: true } : {}),
+  };
+}
+
+/** Whether a subagent call is currently active, honoring background status even
+ * after the launch tool call itself has returned. */
+export function isSubagentRunning(call: Pick<CallRow, "running" | "subagentMeta">): boolean {
+  const status = call.subagentMeta?.status;
+  if (status !== undefined) return status === "running";
+  return call.running;
+}
+
+/** Collects every subagent call across a thread's stored messages and active
+ * streaming draft in chronological order (deduping by call id, latest wins). */
+export function collectThreadSubagents(
+  messages: readonly ChatMessage[],
+  live: LiveMessage | null,
+): CallRow[] {
+  const order: string[] = [];
+  const byId = new Map<string, CallRow>();
+  const visit = (call: ToolCallRow, at: number | null) => {
+    const row = callRow(call, call.at ?? at);
+    if (row.variant !== "subagent") return;
+    if (!byId.has(row.id)) order.push(row.id);
+    byId.set(row.id, row);
+  };
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    if (message.parts !== undefined) {
+      for (const part of message.parts) {
+        if (part.kind === "call") visit(part.call, message.at);
+      }
+    } else {
+      for (const call of message.calls ?? []) visit(call, message.at);
+    }
+  }
+  if (live !== null) {
+    if (live.parts !== undefined) {
+      for (const part of live.parts) {
+        if (part.kind === "call") visit(part.call, null);
+      }
+    } else {
+      for (const call of live.calls) visit(call, null);
+    }
+  }
+  return order.map((id) => byId.get(id)!);
+}
 
 /** A short line drawn from ei's structured tool result, for tools whose answer
  * is more than text (fetch, codemode, subagents, peers). Kept out of `label` so a
@@ -613,6 +810,8 @@ type SubcallValue = {
   failed: boolean;
   output?: string;
   details?: Record<string, unknown>;
+  startedAtMs?: number | null;
+  endedAtMs?: number | null;
 };
 
 function subcallValue(value: unknown): SubcallValue | null {
@@ -628,6 +827,8 @@ function subcallValue(value: unknown): SubcallValue | null {
   const details = raw.details !== null && typeof raw.details === "object" && !Array.isArray(raw.details)
     ? raw.details as Record<string, unknown>
     : undefined;
+  const startedAtMs = typeof raw.startedAtMs === "number" ? raw.startedAtMs : null;
+  const endedAtMs = typeof raw.endedAtMs === "number" ? raw.endedAtMs : null;
   return {
     id: raw.id,
     parent: typeof raw.parentId === "string" ? raw.parentId : "",
@@ -637,6 +838,8 @@ function subcallValue(value: unknown): SubcallValue | null {
     failed: state === "failed",
     ...(output === undefined ? {} : { output }),
     ...(details === undefined ? {} : { details }),
+    startedAtMs,
+    endedAtMs,
   };
 }
 
@@ -666,9 +869,11 @@ function subcallsOf(details: Record<string, unknown> | null | undefined, rootId:
       args: entry.args,
       failed: entry.failed,
       running: entry.running,
+      at: entry.startedAtMs ?? null,
+      endedAtMs: entry.endedAtMs ?? null,
       ...(entry.output === undefined ? {} : { output: entry.output }),
       ...(entry.details === undefined ? {} : { details: entry.details }),
-    }));
+    }, entry.startedAtMs ?? null));
   }
   const children = new Map<string, CallRow[]>();
   for (const entry of entries) {
@@ -700,9 +905,13 @@ function subcallsOf(details: Record<string, unknown> | null | undefined, rootId:
 }
 
 export function callRow(call: CallSource, at: number | null = null): CallRow {
+  const startedAtMs = call.at ?? at;
+  const endedAtMs = call.endedAtMs ?? null;
   const cached = renderedCalls.get(call);
-  if (cached !== undefined && cached.at === at) return cached;
-  const variant = toolVariant(call.name);
+  if (cached !== undefined && cached.at === at && cached.startedAtMs === startedAtMs && cached.endedAtMs === endedAtMs) {
+    return cached;
+  }
+  const variant = toolVariant(call.name, call.args, call.details);
   const args = call.args;
   const command = variant === "bash" ? arg(args, "command") || arg(args, "CommandLine") : "";
   const changes = variant === "edit" ? changeRecords(args) : [];
@@ -721,6 +930,7 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
   const detail = detailOf(call.name, call.details);
   const images = imagesOf(call.details);
   const subagent = subagentOf(call.details);
+  const subagentMeta = subagentMetaOf(call, variant);
   const subcalls = subcallsOf(call.details, call.id);
   let input: string | undefined;
   let diff: CallDiff | null | undefined;
@@ -730,8 +940,8 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
     at,
     name: call.name,
     variant,
-    label: callLabel(call.name, variant, args, command, path, pattern),
-    failed: call.failed,
+    label: callLabel(call.name, variant, args, command, path, pattern, subagentMeta),
+    failed: call.failed || subagentMeta?.status === "failed",
     running: call.running,
     ...(call.output ? { output: call.output } : {}),
     get input() { return input ??= (code !== "" ? code : formatToolBody(args)); },
@@ -752,6 +962,9 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
     ...(typeof offset === "number" && Number.isInteger(offset) && offset >= 1 ? { offset } : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(subagent.length > 0 ? { subagent } : {}),
+    ...(subagentMeta === undefined ? {} : { subagentMeta }),
+    ...(startedAtMs === null ? {} : { startedAtMs }),
+    ...(endedAtMs === null ? {} : { endedAtMs }),
     ...(subcalls.length > 0 ? { subcalls } : {}),
   };
   renderedCalls.set(call, row);
@@ -789,6 +1002,7 @@ function processImages(items: readonly (ThoughtRow | CallRow)[]): ToolImage[] {
 
 function activityCounts(items: readonly (ThoughtRow | CallRow)[]): { kind: ProcessActivity; count: number }[] {
   const priority: Record<ProcessActivity, number> = {
+    subagent: 0,
     commands: 0,
     edit: 0,
     write: 0,
@@ -804,11 +1018,13 @@ function activityCounts(items: readonly (ThoughtRow | CallRow)[]): { kind: Proce
     else counts.set(kind, { count: 1, first: index });
   };
   /* A program's sub-calls are what the chain actually did, so they count beside
-     the program itself; a turn that ran one program and five commands should say
-     so rather than only "wrote code". */
+     the program itself; a subagent's own inner calls stay inside its card so a
+     process group reads "Ran 1 subagent" rather than inflating every inner read. */
   const visit = (call: CallRow, index: number) => {
     add(activityOf(call.variant), index);
-    for (const sub of call.subcalls ?? []) visit(sub, index);
+    if (call.variant !== "subagent") {
+      for (const sub of call.subcalls ?? []) visit(sub, index);
+    }
   };
   for (const [index, item] of items.entries()) {
     if (item.kind !== "call") continue;
@@ -820,9 +1036,11 @@ function activityCounts(items: readonly (ThoughtRow | CallRow)[]): { kind: Proce
 }
 
 /** The call that is moving now, preferring a program's sub-call over the program
- * that is waiting on it. */
+ * that is waiting on it. A subagent reports itself directly so the live header
+ * names the subagent rather than one of its inner reads. */
 function runningLeaf(call: CallRow): CallRow | null {
-  if (!call.running) return null;
+  if (!call.running && !isSubagentRunning(call)) return null;
+  if (call.variant === "subagent") return call;
   for (const sub of call.subcalls ?? []) {
     const leaf = runningLeaf(sub);
     if (leaf !== null) return leaf;

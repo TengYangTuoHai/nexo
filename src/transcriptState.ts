@@ -17,6 +17,16 @@ export const expandedCalls = signal<string[]>([]);
 export const expandedThoughts = signal<string[]>([]);
 export const expandedCompactions = signal<string[]>([]);
 
+/** A one-shot request to reveal and scroll to a specific tool call (e.g. from
+ * the composer's subagent dock). */
+export const transcriptJumpRequest = signal<{ callId: string; seq: number } | null>(null);
+let nextJumpSeq = 0;
+
+export function requestJumpToCall(callId: string): void {
+  nextJumpSeq += 1;
+  transcriptJumpRequest.set({ callId, seq: nextJumpSeq });
+}
+
 /** The ledgers above hold row ids for one conversation; switching conversations
  * empties them, so a stale id never outlives its rows and the ledgers do not
  * grow with the session. */
@@ -27,6 +37,7 @@ export function clearTranscriptDisclosure(): void {
   expandedCalls.set([]);
   expandedThoughts.set([]);
   expandedCompactions.set([]);
+  transcriptJumpRequest.set(null);
 }
 
 export function toggleOpen(

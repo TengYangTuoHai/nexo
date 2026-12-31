@@ -105,6 +105,44 @@ injection, so it runs when the current turn ends.
 A line that starts with `/` is a command only when it names one the catalog holds and
 carries no images or files.
 
+## Subagents
+
+Subagents fold into the originating tool call's structured `details` (`subagent`
+metadata and nested `subCalls` rows) instead of inventing a parallel entity or wire
+message. Keeping the child's status, prompt, live activity and nested calls on the
+parent `Call` lets replay, persistence, transcript cards and the composer's live
+subagent dock share one source of truth with zero protocol breakage.
+
+Because a background or async delegation returns its launch tool call immediately
+while the child keeps running, `details.subagent.status` is the authority on whether
+the child is still active; each transport emits `tool_execution_update` records on the
+parent call id as child work arrives and settles:
+
+- **Antigravity (`agy`)**: `invoke_subagent` returns after launch while the child runs
+  independently; the transport holds the synthetic `Task` call open, folds older
+  forwarded `<uuid>:<n>` child calls, and polls the session's subagent manifests and
+  child `transcript.jsonl` files until a `send_message` report, `manage_subagents`
+  kill, or turn end settles it.
+- **Claude Code**: live `parent_tool_use_id` assistant/tool_result frames stream
+  nested `subCalls` and steps onto the parent `Task`/`Agent` call, and background
+  launches synchronize with `task_progress` / `task_updated` / `task_notification`.
+- **Codex**: `collabAgentToolCall` (`spawnAgent`, `wait`, `sendInput`, `closeAgent`,
+  `resumeAgent`, `interruptAgent`) and `subAgentActivity` update the originating
+  spawn call, and synthetic `<subagent_notification>` user messages settle the child
+  without rendering raw XML as a user bubble.
+- **ei**: `spawn_agent` binds `agent_id` to its call, `subagent_status_changed`
+  updates live status, and `wait_agent`/`cancel_agent`/`send_agent` mirror reports
+  back onto the spawn call.
+- **omp**: opts into `set_subagent_subscription` (`progress`) when supported and
+  translates `subagent_lifecycle`, `subagent_progress`, and `TaskToolDetails`
+  (`partialResult`/`result`) into `subagent` + `subCalls`.
+- **DeepSeek Harness (`dsh`)**: normalizes `subagent` delegation (foreground,
+  background job, and continuable child via `subagent-settled`) and attaches
+  `tool-workflow/*` child agents onto the open workflow call.
+- **Pi**: normalizes extension-backed `Agent`/`Task`/`subagent` calls (including
+  `partialResult.details` and `subagents:record` background updates) while leaving
+  all other Pi records untouched.
+
 ## Background jobs
 
 A job is not a tool call: the call returns while the process keeps going, and the

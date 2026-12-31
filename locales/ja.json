@@ -359,6 +359,26 @@
       "pending": "保留中"
     }
   },
+  "subagent": {
+    "title": "サブエージェント",
+    "working": {
+      "one": "%{count} 件のサブエージェントが実行中",
+      "many": "%{count} 件のサブエージェントが実行中"
+    },
+    "prompt": "プロンプト",
+    "background": "バックグラウンド",
+    "showInChat": "会話で表示",
+    "toolCalls": {
+      "one": "%{count} 件のツール呼び出し",
+      "many": "%{count} 件のツール呼び出し"
+    },
+    "status": {
+      "running": "実行中",
+      "completed": "完了",
+      "failed": "失敗",
+      "cancelled": "キャンセル"
+    }
+  },
   "transcript": {
     "loading": "会話を読み込み中…",
     "copyMessage": "メッセージをコピー",
@@ -437,6 +457,7 @@
       "edit": "ファイルを編集中",
       "commands": "コマンドを実行中",
       "code": "コードを実行中",
+      "subagent": "サブエージェントを実行中",
       "tools": "ツールを呼び出し中"
     },
     "tool": {
@@ -446,6 +467,7 @@
       "write": "書き込み",
       "edit": "編集",
       "code": "コード",
+      "subagent": "サブエージェント",
       "others": "ツール呼び出し"
     },
     "run": {
@@ -768,6 +790,7 @@
     "edit": "ファイルを編集",
     "commands": "コマンドを実行",
     "code": "プログラムを実行",
+    "subagent": "サブエージェントを実行",
     "tools": "ツールを呼び出し",
     "thoughts": "思考 ×%{count}",
     "counts": {
@@ -794,6 +817,10 @@
       "code": {
         "one": "%{count} 個のプログラムを実行しました",
         "many": "%{count} 個のプログラムを実行しました"
+      },
+      "subagent": {
+        "one": "%{count} 個のサブエージェントを実行しました",
+        "many": "%{count} 個のサブエージェントを実行しました"
       },
       "tools": {
         "one": "%{count} 回ツールを呼び出しました",

@@ -125,6 +125,9 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A row's running state changes (running → done) | color only, `instant` | instant |
 | A tool in a process chain returns a picture | none of ours: the box joins the chain's grid with the layout commit at the size the picture's header states, "Loading image…" inside it until the bytes arrive, then the picture replaces it in place | same |
 | A program sub-call arrives under its running code card | none: the row is appended inside the open card with the layout commit, the way any tool row joins an open chain, so the card grows by the line it gained rather than animating a list | same |
+| A subagent's step or nested tool call arrives under its subagent card | none: the step or tool row joins the open card with the layout commit while the header's latest activity and tabular duration update in place; elapsed timers never animate | same |
+| Expand or fold a subagent card | disclosure glyph rotates and cross-fades with the bot icon, `instant`, ease-out; the card joins or leaves beneath the row with the layout commit | instant; glyphs and card settle at rest |
+| Jump to a subagent card from the composer's subagent dock | the enclosing turn fold, process group and subagent card open in place and the list scrolls once to the row; none of ours, the list owns the scroll | same; the list jumps to the row |
 | A retry, plan or goal notice arrives | none: the daemon-owned line joins the flow with the layout commit, read in place like a status, not animated in | same |
 | A picture a reply's Markdown names arrives | none: the block takes no room until it is here, with the size its header states, then the picture is drawn at once, so the reply does not resize under the reader | same |
 | Click a file link in Markdown | desktop opens the file preview in the right workspace panel with the layout commit (yielding the terminal panel like workspace changes and scripts); mobile pushes the native `NavStack` preview page; if a line target was given, `Editor` jumps to that line with a static highlight and gutter mark | desktop panel joins at once; mobile follows system reduced motion; line highlight stays static |
@@ -203,8 +206,21 @@ The dock is hidden while the list is empty. The list is thread state, not a
 transcript row, so task changes never push the conversation around; the header
 is the only disclosure, with no pointer-hover expansion.
 
+When the thread has running subagents, a compact subagent capsule sits above
+the todo dock and composer (following Alma's subagent pill): a spinning
+indicator (or bot icon at rest), count and latest activity line, and a
+disclosure chevron. Pressing it opens a bounded scrollable panel listing every
+running subagent
+(plus any recently finished ones while the panel remains open), where each row
+can expand inline to inspect its prompt, nested tool calls and steps or jump to
+the card in the transcript. The capsule hides while no subagents are running
+and the panel is closed, so idle threads stay quiet.
+
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
+| The subagent capsule appears or leaves when running subagents start or finish | none: the capsule joins or leaves the composer stack with the layout commit | same |
+| Hover or press the subagent capsule or a row in its panel | hover wash color `instant`, ease-out; press scales by `SCALE.press`, `instant`, soft settle (on Android, native Material ripple) | instant |
+| Expand or fold the subagent dock panel or an inline subagent entry | its disclosure chevron rotates, `instant`, ease-in-out; the list or nested detail joins with the layout commit | instant; chevron and panel settle at rest |
 | The todo dock appears or leaves when the thread's list becomes non-empty or empty | none: the panel joins or leaves the composer stack with the layout commit | same |
 | Expand or fold the todo dock | its disclosure glyph rotates, `instant`, ease-in-out; the task list joins beneath the header with the layout commit | instant; the glyph rests and the list appears at rest |
 | A phone sends a prompt | the system keyboard dismisses through `Keyboard.dismiss()` | the system's own dismissal |

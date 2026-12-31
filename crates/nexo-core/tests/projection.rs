@@ -2973,3 +2973,90 @@ fn image_only_assistant_message_end_is_preserved() {
         }]
     );
 }
+
+#[test]
+fn subagent_details_start_merge_and_partial_result_updates_preserve_all_keys() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({ "type": "agent_start" }));
+
+    // Initial details on tool_execution_start land directly on the Call.
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_start",
+            "toolCallId": "sub-call-1",
+            "toolName": "Task",
+            "args": { "description": "Audit code" },
+            "details": {
+                "subagent": {
+                    "role": "Audit code",
+                    "kind": "research",
+                    "status": "running",
+                },
+            },
+        }),
+    );
+
+    // partialResult.details + partialResult.content update the running call without
+    // losing existing keys when merged.
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "sub-call-1",
+            "partialResult": {
+                "content": [{ "type": "text", "text": "Scanning src/" }],
+                "details": {
+                    "subCalls": [
+                        { "id": "child-1", "parentId": "sub-call-1", "name": "Grep", "state": "done" }
+                    ],
+                },
+            },
+        }),
+    );
+
+    let mid = projector.thread(T1).expect("thread");
+    let call = mid.calls.iter().find(|c| c.id == "sub-call-1").expect("call");
+    assert_eq!(call.output.as_deref(), Some("Scanning src/"));
+    let details = call.details.as_ref().expect("details");
+    assert_eq!(details["subagent"]["role"], json!("Audit code"));
+    assert_eq!(details["subCalls"][0]["name"], json!("Grep"));
+
+    // Trailing images on tool_execution_end merge cleanly beside subagent + subCalls.
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_end",
+            "toolCallId": "sub-call-1",
+            "isError": false,
+            "result": {
+                "content": [
+                    { "type": "text", "text": "Done auditing." },
+                ],
+                "details": {
+                    "subagent": {
+                        "role": "Audit code",
+                        "kind": "research",
+                        "status": "completed",
+                    },
+                    "images": [
+                        { "data": "AAEC", "mimeType": "image/png" },
+                    ],
+                },
+            },
+        }),
+    );
+
+    let done = projector.thread(T1).expect("thread");
+    let call = done.calls.iter().find(|c| c.id == "sub-call-1").expect("call");
+    assert_eq!(call.state, CallState::Done);
+    assert_eq!(call.output.as_deref(), Some("Done auditing."));
+    let details = call.details.as_ref().expect("details");
+    assert_eq!(details["subagent"]["status"], json!("completed"));
+    assert_eq!(details["subCalls"][0]["name"], json!("Grep"));
+    assert_eq!(details["images"][0]["mimeType"], json!("image/png"));
+}

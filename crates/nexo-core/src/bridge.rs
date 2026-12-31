@@ -170,7 +170,8 @@ struct Inner {
     /// this is the only place they are kept.
     commands: Mutex<Vec<SlashCommand>>,
     /// The program's own wording of a record, applied before it reaches the fold.
-    translate: fn(Value) -> Option<Value>,
+    /// Returns zero, one, or several records for each wire line read.
+    translate: Mutex<Box<dyn FnMut(Value) -> Vec<Value> + Send>>,
     next_request: std::sync::atomic::AtomicU64,
     /// The per-process sequence stamped on every record, shared by the reader and
     /// by records the daemon injects. Two counters would mint the same position
@@ -185,6 +186,23 @@ impl Bridge {
         config: &BridgeConfig,
         generation: u64,
     ) -> Result<(Bridge, Receiver<Record>), BridgeError> {
+        let translate = config.translate;
+        Self::start_with_translator(config, generation, move |record| {
+            (translate)(record).into_iter().collect()
+        })
+    }
+
+    /// Starts an RPC bridge with a stateful translator that may turn one wire
+    /// line into zero, one, or several daemon records (for example correlating
+    /// subagent lifecycle events back to the tool call that spawned them).
+    pub fn start_with_translator<F>(
+        config: &BridgeConfig,
+        generation: u64,
+        translator: F,
+    ) -> Result<(Bridge, Receiver<Record>), BridgeError>
+    where
+        F: FnMut(Value) -> Vec<Value> + Send + 'static,
+    {
         if !config.cwd.is_dir() {
             return Err(BridgeError::Spawn(format!(
                 "the workspace directory {} does not exist",
@@ -248,7 +266,7 @@ impl Bridge {
                 stderr_tail: Arc::new(Mutex::new(Vec::new())),
                 readers: Mutex::new(Vec::new()),
                 commands: Mutex::new(Vec::new()),
-                translate: config.translate,
+                translate: Mutex::new(Box::new(translator)),
                 next_request: std::sync::atomic::AtomicU64::new(1),
                 next_seq: std::sync::atomic::AtomicU64::new(0),
             }),
@@ -562,7 +580,11 @@ fn ingest(inner: &Arc<Inner>, epoch: &str, value: Value) {
     {
         let _ = sender.send(value.clone());
     }
-    if let Some(value) = (inner.translate)(value) {
+    let translated = {
+        let mut translator = inner.translate.lock().expect("translate lock");
+        (translator)(value)
+    };
+    for value in translated {
         deliver(inner, stamp(inner, epoch, value));
     }
 }

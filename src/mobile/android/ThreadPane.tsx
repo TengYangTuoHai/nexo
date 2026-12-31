@@ -18,6 +18,7 @@ import {
 } from "../../appModel";
 import { Composer } from "../../composerView";
 import { QueuedRuns } from "../../queuedRuns";
+import { SubagentDock } from "../../subagentDock";
 import { TodoPanel } from "../../todoPanel";
 import { Transcript } from "../../transcript";
 import { SendFlightLayer } from "../../sendFlightLayer";
@@ -134,6 +135,7 @@ export function AndroidThreadPane(props: {
             paddingBottom: Math.max(insets().bottom + 14, keyboardFrame().height > 0 ? keyboardFrame().height + 8 : 16),
           }}
         >
+          {!isDraft() ? <SubagentDock /> : null}
           {!isDraft() ? <TodoPanel /> : null}
           {!isDraft() ? <QueuedRuns /> : null}
           <Composer autoFocus={isDraft()} />

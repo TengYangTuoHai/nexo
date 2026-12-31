@@ -927,13 +927,18 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
     // running rather than a half-open process.
     let started: Result<StartedTransport, RuntimeError> =
         match spec.agent {
-            AgentKind::Pi => Bridge::start(&pi_config(), generation)
+            AgentKind::Pi => {
+                let mut translator = crate::pi_subagents::PiTranslator::default();
+                Bridge::start_with_translator(&pi_config(), generation, move |record| {
+                    translator.translate(record)
+                })
                 .map_err(|error| RuntimeError::Startup(error.to_string()))
                 .and_then(|(bridge, records)| {
                     let transport: Arc<dyn Transport> = Arc::new(bridge);
                     let session = open_pi(&*transport, spec.resume_session.as_deref())?;
                     Ok((transport, records, session))
-                }),
+                })
+            }
             AgentKind::Ei => {
                 let config = crate::ei::EiConfig {
                     program: ticket.launch.program.clone(),

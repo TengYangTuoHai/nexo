@@ -359,6 +359,26 @@
       "pending": "待处理"
     }
   },
+  "subagent": {
+    "title": "子代理",
+    "working": {
+      "one": "%{count} 个子代理运行中",
+      "many": "%{count} 个子代理运行中"
+    },
+    "prompt": "任务提示",
+    "background": "后台",
+    "showInChat": "在对话中定位",
+    "toolCalls": {
+      "one": "%{count} 次工具调用",
+      "many": "%{count} 次工具调用"
+    },
+    "status": {
+      "running": "运行中",
+      "completed": "已完成",
+      "failed": "失败",
+      "cancelled": "已取消"
+    }
+  },
   "transcript": {
     "loading": "正在加载对话…",
     "copyMessage": "复制消息",
@@ -437,6 +457,7 @@
       "edit": "正在编辑文件",
       "commands": "正在执行命令",
       "code": "正在运行代码",
+      "subagent": "正在运行子代理",
       "tools": "正在调用工具"
     },
     "tool": {
@@ -446,6 +467,7 @@
       "write": "写入",
       "edit": "编辑",
       "code": "代码",
+      "subagent": "子代理",
       "others": "工具调用"
     },
     "run": {
@@ -768,6 +790,7 @@
     "edit": "编辑了文件",
     "commands": "执行了命令",
     "code": "运行了程序",
+    "subagent": "运行了子代理",
     "tools": "调用了工具",
     "thoughts": "思考 ×%{count}",
     "counts": {
@@ -794,6 +817,10 @@
       "code": {
         "one": "运行了 %{count} 个程序",
         "many": "运行了 %{count} 个程序"
+      },
+      "subagent": {
+        "one": "运行了 %{count} 个子代理",
+        "many": "运行了 %{count} 个子代理"
       },
       "tools": {
         "one": "调用了 %{count} 次工具",

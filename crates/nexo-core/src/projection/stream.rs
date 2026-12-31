@@ -502,7 +502,11 @@ pub(super) fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: 
                 &raw::result_text(message.and_then(|m| m.get("content"))),
                 OUTPUT_CHARS,
             );
-            update_call(state, call_id, failed, &output, None, at_ms)
+            let details = message
+                .and_then(|m| m.get("details"))
+                .filter(|details| !details.is_null())
+                .cloned();
+            update_call(state, call_id, failed, &output, details, at_ms)
         }
         _ => Vec::new(),
     }

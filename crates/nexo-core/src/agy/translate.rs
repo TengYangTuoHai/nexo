@@ -6,6 +6,7 @@
 //! text/thought chunks, tool lifecycles, permission requests, usage updates and
 //! turn completion directly against real `agy acp --stdio` shapes.
 
+use super::subagents::{AgySubagents, FoldOutcome};
 use crate::bridge::SlashCommand;
 use crate::dialogs::{ALLOW_LABEL, DENY_LABEL};
 use nexo_proto::entities::{AGY_BYPASS, AGY_DEFAULT, WorkModeOption};
@@ -262,7 +263,7 @@ impl StepBlock {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DiffBlock {
+pub(super) struct DiffBlock {
     path: String,
     old_text: Option<String>,
     new_text: Option<String>,
@@ -339,6 +340,8 @@ pub struct Session {
     blocks: Vec<StepBlock>,
     /// Tool call state keyed by ACP `toolCallId`.
     tools: HashMap<String, ToolState>,
+    /// Subagents launched via `invoke_subagent` during the active turn.
+    subagents: AgySubagents,
     /// Pending dialogs (permission requests and elicitations) keyed by daemon dialog id.
     dialogs: HashMap<String, PendingDialog>,
     next_permission: u64,
@@ -376,6 +379,7 @@ impl Session {
             next_queue: 0,
             blocks: Vec::new(),
             tools: HashMap::new(),
+            subagents: AgySubagents::new(),
             dialogs: HashMap::new(),
             next_permission: 0,
             next_elicitation: 0,
@@ -390,6 +394,7 @@ impl Session {
             && !id.trim().is_empty()
         {
             self.session_id = id.to_owned();
+            self.subagents.set_session_id(&self.session_id);
         }
         if let Some(modes) = result.get("modes") {
             let parsed_modes = parse_modes(modes);
@@ -612,6 +617,23 @@ impl Session {
         drained
     }
 
+    /// Whether at least one launched subagent needs on-disk transcript polling.
+    #[must_use]
+    pub fn has_polling_subagents(&self) -> bool {
+        self.subagents.has_polling_tasks()
+    }
+
+    /// Scans running agy subagents' on-disk transcripts once.
+    pub fn scan_subagents(&mut self) -> (Vec<Value>, bool) {
+        self.subagents.scan()
+    }
+
+    /// Overrides the on-disk agy data roots (for deterministic tests).
+    #[allow(dead_code)]
+    pub fn set_subagent_roots(&mut self, roots: Vec<std::path::PathBuf>) {
+        self.subagents.set_roots_override(roots);
+    }
+
     /// Marks a prompt turn as started and emits the daemon's `agent_start` plus
     /// the echoed user message row.
     pub fn start_turn(&mut self, text: &str, images: &[Value]) -> Vec<Value> {
@@ -620,6 +642,7 @@ impl Session {
         self.aborted = false;
         self.blocks.clear();
         self.tools.clear();
+        self.subagents.set_session_id(&self.session_id);
         let mut records = vec![json!({ "type": "agent_start" })];
         let mut content = Vec::new();
         if !text.is_empty() {
@@ -657,6 +680,10 @@ impl Session {
             .filter(|reason| !reason.is_empty())
             .unwrap_or("end_turn");
         let was_aborted = self.aborted || stop_reason == "cancelled";
+        let subagent_records = self
+            .subagents
+            .end_turn(!was_aborted && stop_reason != "refusal");
+        out.records.extend(subagent_records);
         self.aborted = false;
         if was_aborted {
             out.records.push(json!({ "type": "agent_aborted" }));
@@ -702,6 +729,7 @@ impl Session {
     pub fn fail_turn(&mut self, message: &str) -> Translated {
         let mut out = Translated::default();
         self.flush_blocks(&mut out.records);
+        out.records.extend(self.subagents.end_turn(false));
         self.abandon_dialogs(&mut out);
         self.meter.commit_turn();
         self.turn_active = false;
@@ -808,10 +836,34 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
         }
         "tool_call" => {
             state.flush_blocks(&mut out.records);
-            handle_tool_update(state, update, &mut out);
+            let sid = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&state.session_id)
+                .to_owned();
+            match state.subagents.fold(&sid, update, super::subagents::now_ms()) {
+                FoldOutcome::Handled(records) => out.records.extend(records),
+                FoldOutcome::PassThrough(extra) => {
+                    out.records.extend(extra);
+                    handle_tool_update(state, update, &mut out);
+                }
+            }
         }
         "tool_call_update" => {
-            handle_tool_update(state, update, &mut out);
+            let sid = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&state.session_id)
+                .to_owned();
+            match state.subagents.fold(&sid, update, super::subagents::now_ms()) {
+                FoldOutcome::Handled(records) => out.records.extend(records),
+                FoldOutcome::PassThrough(extra) => {
+                    out.records.extend(extra);
+                    handle_tool_update(state, update, &mut out);
+                }
+            }
         }
         "available_commands_update" => {
             state.commands = parse_commands(update);
@@ -1550,7 +1602,7 @@ fn map_known_tool_name(label: &str) -> Option<&'static str> {
     }
 }
 
-fn canonical_tool_name(raw_name: &str, title: &str, kind: &str, raw_input: &Value) -> String {
+pub(super) fn canonical_tool_name(raw_name: &str, title: &str, kind: &str, raw_input: &Value) -> String {
     let trimmed_title = title.trim();
     if let Some(mcp) = mcp_tool_name(trimmed_title, raw_input) {
         return mcp;
@@ -1586,7 +1638,7 @@ fn first_string_field<'a>(map: &'a serde_json::Map<String, Value>, keys: &[&str]
     None
 }
 
-fn normalize_tool_args(
+pub(super) fn normalize_tool_args(
     name: &str,
     title: &str,
     raw_input: &Value,
@@ -1946,7 +1998,7 @@ fn local_image_read_path(tool: &ToolState) -> Option<String> {
     }
 }
 
-fn tool_output_text(update: &Value, has_inline_images: bool) -> Option<String> {
+pub(super) fn tool_output_text(update: &Value, has_inline_images: bool) -> Option<String> {
     if let Some(items) = update.get("content").and_then(Value::as_array) {
         let mut chunks = Vec::new();
         for item in items {

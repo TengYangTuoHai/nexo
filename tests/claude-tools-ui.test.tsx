@@ -84,6 +84,7 @@ test("Claude's Task card shows subagent steps and a tool result's image", async 
   await app.wait(800);
   await app.screenshot("shots/claude-tools-1-subagent-image.png");
 
+  await app.waitFor("id:thread-sidebar >> text:tool showcase", { timeout: 15000 });
   await app.rightClick("id:thread-sidebar >> text:tool showcase");
   await app.chooseMenuItem("Delete");
   await app.waitFor("id:delete-thread-dialog");

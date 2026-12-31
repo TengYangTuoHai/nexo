@@ -488,6 +488,7 @@ function callFromProtocol(call: Call): ToolCallRow {
     name: call.name,
     args: call.arguments === null || typeof call.arguments !== "object" ? null : (call.arguments as Record<string, unknown>),
     at: call.startedAtMs,
+    endedAtMs: call.endedAtMs,
     failed: call.state === "failed",
     running: call.state === "running",
     output: call.output ?? undefined,

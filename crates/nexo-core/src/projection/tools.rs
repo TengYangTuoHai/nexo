@@ -283,6 +283,10 @@ pub(super) fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i
         .unwrap_or("a tool")
         .to_owned();
     let arguments = record.get("args").filter(|args| args.is_object()).cloned();
+    let initial_details = record
+        .get("details")
+        .filter(|details| !details.is_null())
+        .cloned();
     // A plan tool replaces the thread's todo list as it is called. Hooked here
     // as well as in message_end because a host can announce a call either way
     // first; replace_todos drops the second copy as unchanged.
@@ -296,7 +300,24 @@ pub(super) fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i
     // else is dropped when the turn ends, and dropping a row takes its calls with
     // it. That is how a finished call disappeared from the transcript.
     if has_call(state, &id) {
-        return todo_event.into_iter().collect();
+        let mut events: Vec<EventBody> = todo_event.into_iter().collect();
+        if let Some(details) = initial_details
+            && let Some(mut existing) = find_call(state, &id)
+        {
+            let merged = merge_details(existing.details.clone(), Some(details));
+            if existing.details != merged {
+                existing.details = merged;
+                existing.through_seq = Seq::ZERO;
+                upsert_call(state, &existing);
+                for live in state.live.live_calls.iter_mut() {
+                    if live.id == id {
+                        *live = existing.clone();
+                    }
+                }
+                events.push(EventBody::CallUpsert { call: existing });
+            }
+        }
+        return events;
     }
 
     let message_id = draft(state, at_ms).id.clone();
@@ -308,7 +329,7 @@ pub(super) fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i
         arguments: arguments.clone(),
         state: CallState::Running,
         output: None,
-        details: None,
+        details: initial_details,
         started_at_ms: Some(at_ms),
         ended_at_ms: None,
         through_seq: Seq::ZERO,
@@ -355,12 +376,29 @@ pub(super) fn apply_tool_end(state: &mut ThreadState, record: &Value, at_ms: i64
     update_call(state, call_id, failed, &output, details, at_ms)
 }
 
+/// Shallow-merges structured call `details` when both existing and incoming
+/// payloads are JSON objects so separate updates (e.g. live `subagent` /
+/// `subCalls` updates and trailing `images`) never wipe each other out.
+fn merge_details(existing: Option<Value>, incoming: Option<Value>) -> Option<Value> {
+    match (existing, incoming) {
+        (Some(Value::Object(mut base)), Some(Value::Object(patch))) => {
+            for (key, value) in patch {
+                base.insert(key, value);
+            }
+            Some(Value::Object(base))
+        }
+        (_, Some(value)) => Some(value),
+        (existing, None) => existing,
+    }
+}
+
 /// Replaces a running call's presentation details without settling it.
 ///
-/// A `run_code` program reports each sub-call it dispatches this way: the program
-/// is still running, but the row that draws it has more to show. The update is
-/// dropped for a call this fold never saw, because there is no row to change and
-/// inventing one would put a call in a message that never asked for it.
+/// A `run_code` program reports each sub-call it dispatches this way, subagent
+/// translators stream nested tool calls and status updates this way, and Pi /
+/// omp report `partialResult` progress this way. The update is dropped for a
+/// call this fold never saw, because there is no row to change and inventing
+/// one would put a call in a message that never asked for it.
 pub(super) fn apply_tool_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
     let call_id = record
         .get("toolCallId")
@@ -391,10 +429,33 @@ pub(super) fn apply_tool_update(state: &mut ThreadState, record: &Value) -> Vec<
         changed = true;
         header_changed = true;
     }
-    if let Some(details) = record.get("details").filter(|details| !details.is_null())
-        && call.details.as_ref() != Some(details)
+    let incoming_details = record
+        .get("details")
+        .or_else(|| record.pointer("/partialResult/details"))
+        .filter(|details| !details.is_null())
+        .cloned();
+    if let Some(details) = incoming_details {
+        let merged = merge_details(call.details.clone(), Some(details));
+        if call.details != merged {
+            call.details = merged;
+            changed = true;
+        }
+    }
+    let incoming_output = record
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            record
+                .get("partialResult")
+                .map(|partial| raw::result_text(Some(partial)))
+                .filter(|text| !text.is_empty())
+        })
+        .map(|text| raw::clip(&text, OUTPUT_CHARS));
+    if let Some(output) = incoming_output.filter(|text| !text.is_empty())
+        && call.output.as_deref() != Some(output.as_str())
     {
-        call.details = Some(details.clone());
+        call.output = Some(output);
         changed = true;
     }
     if !changed {
@@ -478,7 +539,10 @@ pub(super) fn update_call(
         } else {
             Some(output.to_owned())
         },
-        details: details.or_else(|| existing.as_ref().and_then(|call| call.details.clone())),
+        details: merge_details(
+            existing.as_ref().and_then(|call| call.details.clone()),
+            details,
+        ),
         started_at_ms: existing
             .as_ref()
             .and_then(|call| call.started_at_ms)
